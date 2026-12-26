@@ -1,0 +1,9 @@
+---
+BasedOnStyle: Chromium
+IndentWidth: 2
+NamespaceIndentation: All
+AllowShortFunctionsOnASingleLine: None
+BreakBeforeBraces: Attach
+ColumnLimit: 120
+UseTab: Never
+---
