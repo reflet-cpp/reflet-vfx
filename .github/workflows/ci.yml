@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "**" ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REFLET_GIT_ORG: reflet-cpp
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & test (RefletMockBackendTests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: reflet-vfx
+
+      - name: Checkout Reflet, build Release, and run RefletMockBackendTests
+        env:
+          GH_TOKEN: ${{ secrets.REFLET_REPO_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "Note: REFLET_REPO_TOKEN is not set; skipping private ${REFLET_GIT_ORG}/reflet checkout."
+            echo "Set REFLET_REPO_TOKEN once ${REFLET_GIT_ORG}/reflet is accessible to enable full CI builds and tests."
+            exit 0
+          fi
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/fpak.git" fpak
+          git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/fmts.git" fmts
+          git clone --depth=1 --recurse-submodules "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/reflet.git" reflet
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev mesa-vulkan-drivers xvfb ninja-build
+          chmod +x reflet/CMake/reflet_tools/shaderc/linux/shaderc
+          cmake -S reflet -B reflet/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREFLET_BUILD_TESTS=ON \
+            -DREFLET_BUILD_DEMO=OFF \
+            -DREFLET_BUILD_BENCH=OFF \
+            -DREFLET_EMBED_DEFAULT_FONTS=ON \
+            -DREFLET_EMBED_DEFAULT_IMAGES=ON \
+            -DREFLET_KIT_VFX=ON \
+            -DREFLET_KIT_VFX_DIR="$PWD/reflet-vfx"
+          cmake --build reflet/build --target RefletKitVfx reflet_mock_backend_tests --parallel
+          xvfb-run -a ctest --test-dir reflet/build -R "^RefletMockBackendTests$" --output-on-failure
