@@ -134,8 +134,8 @@ namespace reflet {
                      static_cast<uint16_t>(bottom - top));
     const auto mask = canvas.activeMaskMode();
     bgfx::setStencil(makeStencilState(mask, canvas.activeMaskRef()));
-    return kit::vfx::FullscreenPass::submit(canvas.uiViewId(), kit::vfx::VfxProgramId::kMorphMaterial,
-                                            makeDrawState(BlendMode::Premultiplied, mask));
+    return kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMorphMaterial>(
+        canvas.uiViewId(), makeDrawState(BlendMode::Premultiplied, mask));
   }
 
   bool MorphMaterial::drawWidget(Canvas& canvas,

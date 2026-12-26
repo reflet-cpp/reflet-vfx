@@ -13,8 +13,31 @@ namespace reflet {
 
     constexpr uint64_t kClampedRtFlags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
+    constexpr bool isBlurTypeEnabled(BlurType type) noexcept {
+#if REFLET_BLUR_FIXED_TYPE == 1
+      return type == BlurType::DualKawase;
+#elif REFLET_BLUR_FIXED_TYPE == 2
+      return type == BlurType::Frosted;
+#elif REFLET_BLUR_FIXED_TYPE == 3
+      return type == BlurType::Gaussian;
+#elif REFLET_BLUR_FIXED_TYPE == 4
+      return type == BlurType::Box;
+#else
+      static_cast<void>(type);
+      return true;
+#endif
+    }
+
     constexpr bool isSeparable(BlurType type) noexcept {
+#if REFLET_BLUR_HAS_GAUSSIAN && REFLET_BLUR_HAS_BOX
       return type == BlurType::Gaussian || type == BlurType::Box;
+#elif REFLET_BLUR_HAS_GAUSSIAN || REFLET_BLUR_HAS_BOX
+      static_cast<void>(type);
+      return true;
+#else
+      static_cast<void>(type);
+      return false;
+#endif
     }
 
     constexpr int resolveBlurTier(BlurQuality quality) noexcept {
@@ -227,7 +250,7 @@ namespace reflet {
                      BlurOptions options,
                      bool texture_output) noexcept {
     if (width == 0 || height == 0 || options.downsample_levels > Downsampler::kMaxLevels ||
-        options.type > BlurType::Box || options.format > BlurFormat::Rgba16F ||
+        options.type > BlurType::Box || !isBlurTypeEnabled(options.type) || options.format > BlurFormat::Rgba16F ||
         options.precision > BlurPrecision::Full || !std::isfinite(options.radius) || options.radius < 0.0f ||
         !std::isfinite(options.sample_step) || options.sample_step <= 0.0f || !DeviceResource::canAllocate()) {
       return false;
@@ -239,13 +262,27 @@ namespace reflet {
       shutdown();
     }
     auto modeComputeSupported = [&](BlurType type) noexcept -> bool {
+#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_BLUR_HAS_GAUSSIAN
       if (type == BlurType::Gaussian) {
         return compute_gaussian_supported_;
       }
+#endif
+#if REFLET_BLUR_HAS_BOX
       if (type == BlurType::Box) {
         return compute_box_supported_;
       }
+#endif
+#if REFLET_BLUR_HAS_KAWASE
       return compute_kawase_supported_;
+#else
+      static_cast<void>(type);
+      return false;
+#endif
+#else
+      static_cast<void>(type);
+      return false;
+#endif
     };
     if (initialized_) {
       if (cache_ != &cache) {
@@ -260,16 +297,20 @@ namespace reflet {
       resolveBlurFormatAndFlags(options, mode_compute_supported, desired_format, desired_flags);
       const int desired_passes = computeKawasePassCount(options);
       const bool use_pool = (transient_pool_ != nullptr && !isSeparable(options.type));
+#if REFLET_HAS_PROGRESSIVE_BLUR
       const bool needs_prog_targets =
           !isSeparable(options.type) && !texture_output &&
           (options.progressive.uniform_mode || (options.progressive.enabled && options.progressive.stop_count > 0u) ||
            options.progressive.corner_radii_px.fastSdfMode() != CornerSymmetry::kZero);
       const bool needs_half_target = needs_prog_targets && !options.progressive.uniform_mode;
+      const bool missing_prog_target = !use_pool && ((needs_prog_targets && !cached_far_target_.surface.isValid()) ||
+                                                     (needs_half_target && !half_target_.surface.isValid()));
+#else
+      const bool missing_prog_target = false;
+#endif
       const int clamped_desired = std::min(desired_passes, 3);
       const bool missing_pass_target = !use_pool && !isSeparable(options.type) && clamped_desired > 0 &&
                                        !targets_[clamped_desired - 1].surface.isValid();
-      const bool missing_prog_target = !use_pool && ((needs_prog_targets && !cached_far_target_.surface.isValid()) ||
-                                                     (needs_half_target && !half_target_.surface.isValid()));
       const bool options_changed = !blurOptionsEqual(options, options_) || width != width_ || height != height_ ||
                                    texture_output != texture_output_;
       const bool targets_changed =
@@ -292,8 +333,10 @@ namespace reflet {
       }
       options_ = options;
       texture_output_ = texture_output;
+#if REFLET_HAS_COMPUTE_BLUR
       use_compute_active_ =
           options.use_compute && mode_compute_supported && ((target_flags_ & BGFX_TEXTURE_COMPUTE_WRITE) != 0);
+#endif
       return true;
     }
 
@@ -320,9 +363,11 @@ namespace reflet {
     device_guard_.attach<&Blur::shutdown>(this);
     options_ = options;
     texture_output_ = texture_output;
+#if REFLET_HAS_COMPUTE_BLUR
     const bool mode_compute_supported = modeComputeSupported(options.type);
     use_compute_active_ =
         options.use_compute && mode_compute_supported && ((target_flags_ & BGFX_TEXTURE_COMPUTE_WRITE) != 0);
+#endif
     cache_ = &cache;
     initialized_ = true;
     return true;
@@ -330,24 +375,35 @@ namespace reflet {
 
   bool Blur::ensureProgramsForOptions(BlurOptions options) noexcept {
     auto& vfx_cache = kit::vfx::VfxShaderCache::instance();
+#if REFLET_BLUR_HAS_GAUSSIAN
     if (options.type == BlurType::Gaussian) {
       gaussian_program_ = vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kBlurGaussian>();
       if (!bgfx::isValid(gaussian_program_)) {
         return false;
       }
-    } else if (options.type == BlurType::Box) {
+    } else
+#endif
+#if REFLET_BLUR_HAS_BOX
+    if (options.type == BlurType::Box) {
       box_program_ = vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kBlurBox>();
       if (!bgfx::isValid(box_program_)) {
         return false;
       }
-    } else {
+    } else
+#endif
+    {
+#if REFLET_BLUR_HAS_KAWASE
       down_program_ = vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kDualKawaseDown>();
       up_program_ = vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kDualKawaseUp>();
       if (!bgfx::isValid(down_program_) || !bgfx::isValid(up_program_)) {
         return false;
       }
+#else
+      return false;
+#endif
     }
 
+#if REFLET_HAS_PROGRESSIVE_BLUR
     // Optional single-pass progressive/rounded composite shader (graceful fallback if unavailable).
     progressive_program_ = vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kBlurProgressive>();
     if (bgfx::isValid(progressive_program_)) {
@@ -361,6 +417,7 @@ namespace reflet {
       static_cast<void>(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurNearTex));
       static_cast<void>(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurFarTex));
     }
+#endif
 
 #if REFLET_HAS_COMPUTE_BLUR
     if (options.use_compute && ComputeCapabilities::query().canDispatchCompute()) {
@@ -368,19 +425,27 @@ namespace reflet {
                                bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurRoi));
       if (uniforms_ok) {
         if (!isSeparable(options.type)) {
-          compute_down_program_ = vfx_cache.ensureComputeProgram(kit::vfx::VfxComputeProgramId::kKawaseDown);
-          compute_up_program_ = vfx_cache.ensureComputeProgram(kit::vfx::VfxComputeProgramId::kKawaseUp);
+#if REFLET_BLUR_HAS_KAWASE
+          compute_down_program_ = vfx_cache.ensureComputeProgram<kit::vfx::VfxComputeProgramId::kKawaseDown>();
+          compute_up_program_ = vfx_cache.ensureComputeProgram<kit::vfx::VfxComputeProgramId::kKawaseUp>();
           compute_kawase_supported_ = bgfx::isValid(compute_down_program_) && bgfx::isValid(compute_up_program_);
+#endif
         } else if (options.type == BlurType::Gaussian) {
-          compute_gaussian_program_ = vfx_cache.ensureComputeProgram(kit::vfx::VfxComputeProgramId::kBlurGaussian);
+#if REFLET_BLUR_HAS_GAUSSIAN
+          compute_gaussian_program_ = vfx_cache.ensureComputeProgram<kit::vfx::VfxComputeProgramId::kBlurGaussian>();
           compute_gaussian_supported_ = bgfx::isValid(compute_gaussian_program_) &&
                                         bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurSigma));
+#endif
         } else {
-          compute_box_program_ = vfx_cache.ensureComputeProgram(kit::vfx::VfxComputeProgramId::kBlurBox);
+#if REFLET_BLUR_HAS_BOX
+          compute_box_program_ = vfx_cache.ensureComputeProgram<kit::vfx::VfxComputeProgramId::kBlurBox>();
           compute_box_supported_ = bgfx::isValid(compute_box_program_);
+#endif
         }
       }
     }
+#else
+    static_cast<void>(options);
 #endif
     return true;
   }
@@ -390,10 +455,24 @@ namespace reflet {
                            const ShaderCache& cache,
                            BlurOptions options,
                            bool texture_output) noexcept {
-    const bool mode_compute_supported =
-        (options.type == BlurType::Gaussian)
-            ? compute_gaussian_supported_
-            : ((options.type == BlurType::Box) ? compute_box_supported_ : compute_kawase_supported_);
+    bool mode_compute_supported = false;
+#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_BLUR_HAS_GAUSSIAN
+    if (options.type == BlurType::Gaussian) {
+      mode_compute_supported = compute_gaussian_supported_;
+    } else
+#endif
+#if REFLET_BLUR_HAS_BOX
+    if (options.type == BlurType::Box) {
+      mode_compute_supported = compute_box_supported_;
+    } else
+#endif
+    {
+#if REFLET_BLUR_HAS_KAWASE
+      mode_compute_supported = compute_kawase_supported_;
+#endif
+    }
+#endif
     bgfx::TextureFormat::Enum desired_format = bgfx::TextureFormat::RGBA8;
     uint64_t desired_flags = kClampedRtFlags;
     resolveBlurFormatAndFlags(options, mode_compute_supported, desired_format, desired_flags);
@@ -418,8 +497,10 @@ namespace reflet {
       for (auto& target : targets_) {
         target = PassTarget{};
       }
+#if REFLET_HAS_PROGRESSIVE_BLUR
       half_target_ = PassTarget{};
       cached_far_target_ = PassTarget{};
+#endif
       using_pool_ = true;
       active_passes_ = desired_passes;
       target_flags_ = desired_flags;
@@ -435,11 +516,13 @@ namespace reflet {
     using_pool_ = false;
     const int clamped_desired = std::min(desired_passes, 3);
     const int count = separable && (!texture_output || options.downsample_levels != 0) ? 1 : clamped_desired;
+#if REFLET_HAS_PROGRESSIVE_BLUR
     const bool needs_prog_targets =
         !separable && !texture_output &&
         (options.progressive.uniform_mode || (options.progressive.enabled && options.progressive.stop_count > 0u) ||
          options.progressive.corner_radii_px.fastSdfMode() != CornerSymmetry::kZero);
     const bool needs_half_target = needs_prog_targets && !options.progressive.uniform_mode;
+#endif
     const bool same_config = (width == width_ && height == height_ && target_flags_ == desired_flags &&
                               target_format_ == desired_format && !separable);
     for (int i = 0; i < kMaxPasses; ++i) {
@@ -474,6 +557,7 @@ namespace reflet {
     if (options.downsample_levels == 0) {
       downsample_.releaseTargets();
     }
+#if REFLET_HAS_PROGRESSIVE_BLUR
     PassTarget pending_half{};
     bool reused_half = false;
     PassTarget pending_far{};
@@ -520,6 +604,14 @@ namespace reflet {
     if (!reused_far) {
       cached_far_target_ = std::move(pending_far);
     }
+#else
+    static_cast<void>(same_config);
+    for (int i = 0; i < kMaxPasses; ++i) {
+      if (!reused[i]) {
+        targets_[i] = std::move(pending[i]);
+      }
+    }
+#endif
     active_passes_ = desired_passes;
     target_flags_ = desired_flags;
     target_format_ = desired_format;
@@ -534,7 +626,9 @@ namespace reflet {
 
   void Blur::invalidatePyramidCache() noexcept {
     cached_has_pyramid_ = false;
+#if REFLET_HAS_PROGRESSIVE_BLUR
     cached_is_progressive_ = false;
+#endif
     cached_pool_ = nullptr;
     cached_near_slot_ = TransientTargetPoolBase::kInvalidSlot;
     cached_far_slot_ = TransientTargetPoolBase::kInvalidSlot;
@@ -555,6 +649,7 @@ namespace reflet {
   }
 
   bool Blur::hasProgressivePipeline() const noexcept {
+#if REFLET_HAS_PROGRESSIVE_BLUR
     auto& vfx_cache = kit::vfx::VfxShaderCache::instance();
     return bgfx::isValid(progressive_program_) &&
            bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kProgRect)) &&
@@ -566,6 +661,9 @@ namespace reflet {
            bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kSharpTex)) &&
            bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurNearTex)) &&
            bgfx::isValid(vfx_cache.ensureUniform(kit::vfx::VfxUniformId::kBlurFarTex));
+#else
+    return false;
+#endif
   }
 
   bool Blur::canHitPyramidCache(bgfx::TextureHandle source,
@@ -576,6 +674,17 @@ namespace reflet {
                                 const BlurProgressiveConfig& progressive,
                                 bool texture_output,
                                 const Bounds* roi) const noexcept {
+#if !REFLET_HAS_PROGRESSIVE_BLUR
+    static_cast<void>(source);
+    static_cast<void>(src_w);
+    static_cast<void>(src_h);
+    static_cast<void>(frame_seq);
+    static_cast<void>(radius);
+    static_cast<void>(progressive);
+    static_cast<void>(texture_output);
+    static_cast<void>(roi);
+    return false;
+#else
     if (!initialized_ || !cached_has_pyramid_ || texture_output || frame_seq == 0u || !bgfx::isValid(source) ||
         !hasProgressivePipeline() || !DeviceResource::isCurrent(device_generation_)) {
       return false;
@@ -592,7 +701,7 @@ namespace reflet {
         cached_source_.idx != source.idx || cached_src_w_ != src_w || cached_src_h_ != src_h ||
         cached_quantized_radius_ != quantized_radius || cached_type_ != options_.type ||
         cached_sample_step_ != options_.sample_step || cached_downsample_levels_ != options_.downsample_levels ||
-        cached_use_compute_ != use_compute_active_ || !bgfx::isValid(cached_near_tex_) ||
+        cached_use_compute_ != isComputeActive() || !bgfx::isValid(cached_near_tex_) ||
         !bgfx::isValid(cached_far_tex_)) {
       return false;
     }
@@ -621,6 +730,7 @@ namespace reflet {
     RenderTarget* far_rt = transient_pool_->get(cached_far_slot_);
     return near_rt != nullptr && far_rt != nullptr && near_rt->texture().idx == cached_near_tex_.idx &&
            far_rt->texture().idx == cached_far_tex_.idx;
+#endif
   }
 
   bool Blur::willHitPyramidCache(bgfx::TextureHandle source,
@@ -641,8 +751,10 @@ namespace reflet {
     for (auto& target : targets_) {
       target = PassTarget{};
     }
+#if REFLET_HAS_PROGRESSIVE_BLUR
     half_target_ = PassTarget{};
     cached_far_target_ = PassTarget{};
+#endif
     using_pool_ = false;
     target_flags_ = 0;
     target_format_ = bgfx::TextureFormat::RGBA8;
@@ -657,23 +769,39 @@ namespace reflet {
     downsample_.shutdown();
     destroyTargets();
     cache_ = nullptr;
+#if REFLET_BLUR_HAS_KAWASE
     down_program_ = BGFX_INVALID_HANDLE;
     up_program_ = BGFX_INVALID_HANDLE;
+#endif
     blit_program_ = BGFX_INVALID_HANDLE;
+#if REFLET_BLUR_HAS_GAUSSIAN
     gaussian_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_BLUR_HAS_BOX
     box_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_HAS_PROGRESSIVE_BLUR
     progressive_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_BLUR_HAS_KAWASE
     compute_down_program_ = BGFX_INVALID_HANDLE;
     compute_up_program_ = BGFX_INVALID_HANDLE;
+    compute_kawase_supported_ = false;
+#endif
+#if REFLET_BLUR_HAS_GAUSSIAN
     compute_gaussian_program_ = BGFX_INVALID_HANDLE;
+    compute_gaussian_supported_ = false;
+#endif
+#if REFLET_BLUR_HAS_BOX
     compute_box_program_ = BGFX_INVALID_HANDLE;
+    compute_box_supported_ = false;
+#endif
+    use_compute_active_ = false;
+#endif
     width_ = 0;
     height_ = 0;
     device_generation_ = 0u;
-    compute_kawase_supported_ = false;
-    compute_gaussian_supported_ = false;
-    compute_box_supported_ = false;
-    use_compute_active_ = false;
     initialized_ = false;
     cache_lease_.release();
   }
@@ -976,6 +1104,18 @@ namespace reflet {
                                    bgfx::TextureHandle far_source,
                                    const BlurProgressiveConfig& config,
                                    const Bounds* roi) noexcept {
+#if !REFLET_HAS_PROGRESSIVE_BLUR
+    static_cast<void>(view);
+    static_cast<void>(framebuffer);
+    static_cast<void>(width);
+    static_cast<void>(height);
+    static_cast<void>(sharp_source);
+    static_cast<void>(near_source);
+    static_cast<void>(far_source);
+    static_cast<void>(config);
+    static_cast<void>(roi);
+    return;
+#else
     if (!hasProgressivePipeline() || !bgfx::isValid(sharp_source) || !bgfx::isValid(near_source) ||
         !bgfx::isValid(far_source) || width == 0 || height == 0) [[unlikely]] {
       return;
@@ -1078,6 +1218,7 @@ namespace reflet {
         BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA, BGFX_STATE_BLEND_ONE,
                                        BGFX_STATE_BLEND_INV_SRC_ALPHA);
     static_cast<void>(kit::vfx::FullscreenPass::submitProgram(view, progressive_program_, kAlphaBlendState));
+#endif
   }
 
   bool Blur::applyProgressive(bgfx::ViewId first_view,
@@ -1199,7 +1340,7 @@ namespace reflet {
                                float step_y,
                                float scale,
                                const Bounds* roi) noexcept {
-#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_HAS_COMPUTE_BLUR && REFLET_BLUR_HAS_KAWASE
     // `scale` carries in_blurOffset (dst px) and `step_x, step_y` carry inv_dst_texel_size.
     // Callers using the AOSP heptagon compute path encode frosted mode as negative cross-fade via `renderComputePass`.
     const bool frosted_down = (options_.type == BlurType::Frosted && program.idx == compute_down_program_.idx);
@@ -1292,6 +1433,7 @@ namespace reflet {
         return BGFX_INVALID_HANDLE;
       }
     }
+#if REFLET_HAS_PROGRESSIVE_BLUR
     if (bgfx::isValid(half_target_.surface.handle()) &&
         (source.idx == half_target_.texture.idx || target_fb.idx == half_target_.surface.handle().idx)) {
       return BGFX_INVALID_HANDLE;
@@ -1300,6 +1442,7 @@ namespace reflet {
         (source.idx == cached_far_target_.texture.idx || target_fb.idx == cached_far_target_.surface.handle().idx)) {
       return BGFX_INVALID_HANDLE;
     }
+#endif
 
     const bool use_pool = (transient_pool_ != nullptr && !isSeparable(options_.type));
     const bool use_progressive_shader =
@@ -1379,8 +1522,15 @@ namespace reflet {
     const int tier = resolveBlurTier(options_.quality);
     const float tier_f = static_cast<float>(tier);
 
+#if REFLET_BLUR_HAS_GAUSSIAN || REFLET_BLUR_HAS_BOX
     if (isSeparable(options_.type)) {
+#if REFLET_BLUR_HAS_GAUSSIAN && REFLET_BLUR_HAS_BOX
       const auto frag_prog = options_.type == BlurType::Gaussian ? gaussian_program_ : box_program_;
+#elif REFLET_BLUR_HAS_GAUSSIAN
+      const auto frag_prog = gaussian_program_;
+#else
+      const auto frag_prog = box_program_;
+#endif
       const PassTarget& work = targets_[0];
       // Keep tap spacing <= 1.05 working texels so bilinear-paired taps never skip texels or ghost.
       const float downsample_scale = static_cast<float>(1u << std::min<uint8_t>(options_.downsample_levels, 4u));
@@ -1396,8 +1546,14 @@ namespace reflet {
                                                                        : target_fb;
 #if REFLET_HAS_COMPUTE_BLUR
       if (use_compute_active_) {
+#if REFLET_BLUR_HAS_GAUSSIAN && REFLET_BLUR_HAS_BOX
         const auto compute_prog =
             (options_.type == BlurType::Gaussian) ? compute_gaussian_program_ : compute_box_program_;
+#elif REFLET_BLUR_HAS_GAUSSIAN
+        const auto compute_prog = compute_gaussian_program_;
+#else
+        const auto compute_prog = compute_box_program_;
+#endif
         const float step_px = spacing * static_cast<float>(work.surface.width()) / static_cast<float>(current_width);
         renderComputeSeparablePass(first_view, work.surface.width(), work.surface.height(), current, work.texture,
                                    compute_prog, spacing / static_cast<float>(current_width), 0.0f, false, step_px,
@@ -1446,8 +1602,10 @@ namespace reflet {
             cached_type_ = options_.type;
             cached_sample_step_ = options_.sample_step;
             cached_downsample_levels_ = options_.downsample_levels;
-            cached_use_compute_ = use_compute_active_;
+            cached_use_compute_ = isComputeActive();
+#if REFLET_HAS_PROGRESSIVE_BLUR
             cached_is_progressive_ = is_non_uniform_progressive;
+#endif
             cached_has_pyramid_ = true;
           }
           renderProgressivePass(end_view, target_fb, width_, height_, source, result, result, options_.progressive,
@@ -1462,6 +1620,26 @@ namespace reflet {
       last_views_consumed_ = static_cast<uint8_t>(end_view - orig_first_view);
       return result;
     }
+#endif
+
+#if !REFLET_BLUR_HAS_GAUSSIAN && !REFLET_BLUR_HAS_BOX
+    static_cast<void>(tier_f);
+    static_cast<void>(current_width);
+    static_cast<void>(current_height);
+#endif
+#if !REFLET_BLUR_HAS_KAWASE
+    static_cast<void>(tier_f);
+    static_cast<void>(current_width);
+    static_cast<void>(current_height);
+    static_cast<void>(is_non_uniform_progressive);
+    static_cast<void>(quantized_radius);
+    static_cast<void>(kInvalidSlot);
+    static_cast<void>(coverage_roi);
+    static_cast<void>(pyramid_roi);
+    static_cast<void>(orig_first_view);
+    static_cast<void>(current);
+    return BGFX_INVALID_HANDLE;
+#else
 
     // Exact AOSP RenderEngine KawaseBlurDualFilter::generate() pyramid math (Apache 2.0):
     // kInputScale = 0.25, radius = blurRadius / sqrt(3), RMS step solver, continuous level crossfade.
@@ -1656,8 +1834,10 @@ namespace reflet {
             cached_type_ = options_.type;
             cached_sample_step_ = options_.sample_step;
             cached_downsample_levels_ = options_.downsample_levels;
-            cached_use_compute_ = use_compute_active_;
+            cached_use_compute_ = isComputeActive();
+#if REFLET_HAS_PROGRESSIVE_BLUR
             cached_is_progressive_ = is_non_uniform_progressive;
+#endif
             cached_has_pyramid_ = true;
           } else {
             if (near_slot != kInvalidSlot) {
@@ -1723,10 +1903,12 @@ namespace reflet {
 
     // Optional 1/2x gentle bridge pass for non-uniform progressive blur (eliminates 1/1 -> 1/4 frequency jump).
     bgfx::TextureHandle near_tex = targets_[0].texture;
+#if REFLET_HAS_PROGRESSIVE_BLUR
     if (is_non_uniform_progressive && half_target_.surface.isValid()) {
       submitAospStep(half_target_, current, 0.75f, 1.0f, false, false);
       near_tex = half_target_.texture;
     }
+#endif
 
     // Pass 0: downscale full-res source -> targets_[0] (1/4x) with exact heptagon blur.
     // Preserves targets_[0] intact as the gentle near-blur texture for uniform mode & fallback.
@@ -1741,11 +1923,19 @@ namespace reflet {
     // Upscale passes filter_passes-1..0.
     // Write final level 0 into cached_far_target_ so targets_[0] stays intact as near_tex.
     if (filter_passes > 0) {
+#if REFLET_HAS_PROGRESSIVE_BLUR
       const bool has_far_scratch = cached_far_target_.surface.isValid();
+#else
+      const bool has_far_scratch = false;
+#endif
       for (int i = filter_passes - 1; i >= 0; --i) {
         const float alpha = std::clamp(filter_depth - static_cast<float>(i), 0.0f, 1.0f);
         const bool is_last = (i == 0);
+#if REFLET_HAS_PROGRESSIVE_BLUR
         const PassTarget& dst = (is_last && has_far_scratch) ? cached_far_target_ : targets_[i];
+#else
+        const PassTarget& dst = targets_[i];
+#endif
         const bool partial = (alpha < 0.999f);
         if (is_last && has_far_scratch && partial) {
           // Seed cached_far_target_ with near_tex (targets_[0]) before blending the partial upsample over it.
@@ -1757,10 +1947,15 @@ namespace reflet {
     }
 
     current = far_tex;
+#if REFLET_HAS_PROGRESSIVE_BLUR
     current_width = (filter_passes > 0 && cached_far_target_.surface.isValid()) ? cached_far_target_.surface.width()
                                                                                 : targets_[0].surface.width();
     current_height = (filter_passes > 0 && cached_far_target_.surface.isValid()) ? cached_far_target_.surface.height()
                                                                                  : targets_[0].surface.height();
+#else
+    current_width = targets_[0].surface.width();
+    current_height = targets_[0].surface.height();
+#endif
 
     if (options_.update_interval_frames > 1) {
       cached_output_ = current;
@@ -1780,8 +1975,10 @@ namespace reflet {
           cached_type_ = options_.type;
           cached_sample_step_ = options_.sample_step;
           cached_downsample_levels_ = options_.downsample_levels;
-          cached_use_compute_ = use_compute_active_;
+          cached_use_compute_ = isComputeActive();
+#if REFLET_HAS_PROGRESSIVE_BLUR
           cached_is_progressive_ = is_non_uniform_progressive;
+#endif
           cached_has_pyramid_ = true;
         }
         renderProgressivePass(final_view, target_fb, width_, height_, source, near_tex, far_tex, options_.progressive,
@@ -1795,6 +1992,7 @@ namespace reflet {
     }
     last_views_consumed_ = static_cast<uint8_t>(view_cursor - orig_first_view);
     return current;
+#endif
   }
 
   void Blur::blit(bgfx::ViewId view,

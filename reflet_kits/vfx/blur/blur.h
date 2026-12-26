@@ -21,6 +21,22 @@
 #include <random>
 #endif
 
+#ifndef REFLET_HAS_COMPUTE_BLUR
+#define REFLET_HAS_COMPUTE_BLUR 0
+#endif
+
+#ifndef REFLET_HAS_PROGRESSIVE_BLUR
+#define REFLET_HAS_PROGRESSIVE_BLUR 1
+#endif
+
+#ifndef REFLET_BLUR_FIXED_TYPE
+#define REFLET_BLUR_FIXED_TYPE 0
+#endif
+
+#define REFLET_BLUR_HAS_KAWASE (REFLET_BLUR_FIXED_TYPE == 0 || REFLET_BLUR_FIXED_TYPE == 1 || REFLET_BLUR_FIXED_TYPE == 2)
+#define REFLET_BLUR_HAS_GAUSSIAN (REFLET_BLUR_FIXED_TYPE == 0 || REFLET_BLUR_FIXED_TYPE == 3)
+#define REFLET_BLUR_HAS_BOX (REFLET_BLUR_FIXED_TYPE == 0 || REFLET_BLUR_FIXED_TYPE == 4)
+
 namespace reflet {
 
   /// @ingroup reflet_graphics_post_effects
@@ -68,7 +84,15 @@ namespace reflet {
   /// @ingroup reflet_graphics_post_effects
   /// @brief Configuration options for `Blur` passes.
   struct BlurOptions {
-    BlurType type{BlurType::DualKawase};     ///< Blur algorithm variant.
+#if REFLET_BLUR_FIXED_TYPE == 2
+    BlurType type{BlurType::Frosted};  ///< Blur algorithm variant (fixed at compile time).
+#elif REFLET_BLUR_FIXED_TYPE == 3
+    BlurType type{BlurType::Gaussian};  ///< Blur algorithm variant (fixed at compile time).
+#elif REFLET_BLUR_FIXED_TYPE == 4
+    BlurType type{BlurType::Box};  ///< Blur algorithm variant (fixed at compile time).
+#else
+    BlurType type{BlurType::DualKawase};  ///< Blur algorithm variant.
+#endif
     float radius{8.0f};                      ///< Blur radius in pixels.
     float sample_step{1.0f};                 ///< Multiplier for tap spacing. 1 uses the default kernel spacing.
     uint8_t downsample_levels{0};            ///< Extra 2× reductions before blur (0 to Downsampler::kMaxLevels).
@@ -348,7 +372,11 @@ namespace reflet {
     }
     /// @brief Returns true if the compute shader blur path is currently active.
     [[nodiscard]] bool isComputeActive() const noexcept {
+#if REFLET_HAS_COMPUTE_BLUR
       return use_compute_active_;
+#else
+      return false;
+#endif
     }
     /// @brief Returns the number of bgfx views actually consumed by the most recent `process()` / `processToTexture()`.
     [[nodiscard]] uint8_t lastViewsConsumed() const noexcept {
@@ -483,21 +511,39 @@ namespace reflet {
     int active_passes_{kPasses};
     Downsampler downsample_;
     const ShaderCache* cache_{nullptr};
+#if REFLET_BLUR_HAS_KAWASE
     bgfx::ProgramHandle down_program_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle up_program_ = BGFX_INVALID_HANDLE;
+#endif
     bgfx::ProgramHandle blit_program_ = BGFX_INVALID_HANDLE;
+#if REFLET_BLUR_HAS_GAUSSIAN
     bgfx::ProgramHandle gaussian_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_BLUR_HAS_BOX
     bgfx::ProgramHandle box_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_HAS_PROGRESSIVE_BLUR
     bgfx::ProgramHandle progressive_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_BLUR_HAS_KAWASE
     bgfx::ProgramHandle compute_down_program_ = BGFX_INVALID_HANDLE;
     bgfx::ProgramHandle compute_up_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_BLUR_HAS_GAUSSIAN
     bgfx::ProgramHandle compute_gaussian_program_ = BGFX_INVALID_HANDLE;
+#endif
+#if REFLET_BLUR_HAS_BOX
     bgfx::ProgramHandle compute_box_program_ = BGFX_INVALID_HANDLE;
+#endif
+#endif
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};
+#if REFLET_HAS_PROGRESSIVE_BLUR
     PassTarget half_target_{};
     PassTarget cached_far_target_{};
+#endif
     TransientTargetPoolBase* transient_pool_{nullptr};
     TransientTargetPoolBase* cached_pool_{nullptr};
     TransientTargetPoolBase* leased_output_pool_{nullptr};
@@ -521,7 +567,9 @@ namespace reflet {
     float cached_sample_step_{1.0f};
     uint8_t cached_downsample_levels_{0u};
     bool cached_use_compute_{false};
+#if REFLET_HAS_PROGRESSIVE_BLUR
     bool cached_is_progressive_{false};
+#endif
     bool cached_has_pyramid_{false};
     bool using_pool_{false};
     float active_crossfade_{1.0f};
@@ -534,10 +582,18 @@ namespace reflet {
     BlurOptions options_{};
     uint8_t last_views_consumed_{0u};
     bool texture_output_{false};
+#if REFLET_HAS_COMPUTE_BLUR
+#if REFLET_BLUR_HAS_KAWASE
     bool compute_kawase_supported_{false};
+#endif
+#if REFLET_BLUR_HAS_GAUSSIAN
     bool compute_gaussian_supported_{false};
+#endif
+#if REFLET_BLUR_HAS_BOX
     bool compute_box_supported_{false};
+#endif
     bool use_compute_active_{false};
+#endif
     bool initialized_{false};
   };
 }  // namespace reflet

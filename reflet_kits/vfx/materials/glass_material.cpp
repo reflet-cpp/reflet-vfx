@@ -114,8 +114,8 @@ namespace reflet {
                                       1.0f / fw, 1.0f / fh);
 
     bgfx::setScissor(sx, sy, sw, sh);
-    if (!kit::vfx::FullscreenPass::submit(
-            view, kit::vfx::VfxProgramId::kMaterialGlass,
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMaterialGlass>(
+            view,
             BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                 BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
                                                BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA))) {

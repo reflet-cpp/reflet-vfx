@@ -5,11 +5,44 @@
 
 #include <vfx_kit_shaders.h>
 
+#if __has_include(<reflet_base/base/build_config.h>)
+#include <reflet_base/base/build_config.h>
+#endif
+
 #include <reflet_graphics/rendering/base/device_resource.h>
 #include <reflet_graphics/rendering/resources/fullscreen_quad.h>
 #include <reflet_graphics/rendering/resources/shader.h>
 #include <reflet_graphics/rendering/resources/shader_program.h>
 #include <reflet_graphics/vector/shapes.h>
+
+#ifndef REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP
+#define REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP 0
+#endif
+
+#ifndef REFLET_EMBED_VULKAN
+#define REFLET_EMBED_VULKAN 0
+#endif
+#ifndef REFLET_EMBED_OPENGL
+#define REFLET_EMBED_OPENGL 0
+#endif
+#ifndef REFLET_EMBED_OPENGLES
+#define REFLET_EMBED_OPENGLES 0
+#endif
+#ifndef REFLET_EMBED_DIRECTX
+#define REFLET_EMBED_DIRECTX 0
+#endif
+#ifndef REFLET_EMBED_METAL
+#define REFLET_EMBED_METAL 0
+#endif
+#ifndef REFLET_EMBED_TIER_BASELINE
+#define REFLET_EMBED_TIER_BASELINE 1
+#endif
+#ifndef REFLET_EMBED_TIER_STANDARD
+#define REFLET_EMBED_TIER_STANDARD 1
+#endif
+#ifndef REFLET_EMBED_TIER_MODERN
+#define REFLET_EMBED_TIER_MODERN 1
+#endif
 
 #include <bgfx/bgfx.h>
 
@@ -271,18 +304,23 @@ namespace reflet::kit::vfx {
     VfxShaderCache(VfxShaderCache&&) = delete;
     VfxShaderCache& operator=(VfxShaderCache&&) = delete;
 
-    /// @brief Lazily builds and returns the fragment shader program for `id`.
+    /// @brief Returns the cached fragment program for `id`.
+    /// Only performs dynamic `getFileByName()` lookup when `REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP` is enabled;
+    /// otherwise returns the handle if already compiled via `ensureProgram<Id>()`.
     [[nodiscard]] bgfx::ProgramHandle ensureProgram(VfxProgramId id) noexcept;
 
-    /// @brief Compile-time specialized overload of `ensureProgram()`.
+    /// @brief Compile-time specialized overload directly referencing only `Id`'s embedded shaders.
     template <VfxProgramId Id>
-    [[nodiscard]] bgfx::ProgramHandle ensureProgram() noexcept {
-      static_assert(Id != VfxProgramId::kCount, "Invalid VfxProgramId");
-      return ensureProgram(Id);
-    }
+    [[nodiscard]] bgfx::ProgramHandle ensureProgram() noexcept;
 
-    /// @brief Lazily builds and returns the compute shader program for `id`.
+    /// @brief Returns the cached compute program for `id`.
+    /// Only performs dynamic `getFileByName()` lookup when `REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP` is enabled;
+    /// otherwise returns the handle if already compiled via `ensureComputeProgram<Id>()`.
     [[nodiscard]] bgfx::ProgramHandle ensureComputeProgram(VfxComputeProgramId id) noexcept;
+
+    /// @brief Compile-time specialized overload directly referencing only `Id`'s embedded compute shader.
+    template <VfxComputeProgramId Id>
+    [[nodiscard]] bgfx::ProgramHandle ensureComputeProgram() noexcept;
 
     /// @brief Lazily creates and returns the shared uniform handle for `id`.
     [[nodiscard]] bgfx::UniformHandle ensureUniform(VfxUniformId id) noexcept;
@@ -321,6 +359,23 @@ namespace reflet::kit::vfx {
 
     void onDeviceShutdown() noexcept;
     void syncDeviceGeneration() noexcept;
+    [[nodiscard]] bgfx::ProgramHandle getCachedProgram(std::size_t idx) const noexcept {
+      if (idx < kProgramCount) {
+        return programs_[idx];
+      }
+      return BGFX_INVALID_HANDLE;
+    }
+    [[nodiscard]] bgfx::ProgramHandle getCachedComputeProgram(std::size_t idx) const noexcept {
+      if (idx < kComputeProgramCount) {
+        return compute_programs_[idx];
+      }
+      return BGFX_INVALID_HANDLE;
+    }
+    [[nodiscard]] bgfx::ProgramHandle createProgramFromEmbedded(std::size_t idx,
+                                                                const EmbeddedFile& vs_file,
+                                                                const EmbeddedFile& fs_file) noexcept;
+    [[nodiscard]] bgfx::ProgramHandle createComputeProgramFromEmbedded(std::size_t idx,
+                                                                       const EmbeddedFile& cs_file) noexcept;
 
     std::array<bgfx::ProgramHandle, kProgramCount> programs_{};
     std::array<bgfx::ProgramHandle, kComputeProgramCount> compute_programs_{};
@@ -432,6 +487,13 @@ namespace reflet::kit::vfx {
                            bgfx::TextureHandle tex,
                            uint32_t flags = kVfxSamplerFlags) noexcept;
 
+    /// @brief Binds the shared fullscreen quad and submits compile-time-known `Id`.
+    template <VfxProgramId Id>
+    static bool submit(bgfx::ViewId view, uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A) noexcept {
+      const bgfx::ProgramHandle prog = VfxShaderCache::instance().ensureProgram<Id>();
+      return submitProgram(view, prog, state);
+    }
+
     /// @brief Binds the shared fullscreen quad and submits `program_id`.
     static bool submit(bgfx::ViewId view,
                        VfxProgramId program_id,
@@ -442,5 +504,309 @@ namespace reflet::kit::vfx {
                               bgfx::ProgramHandle program,
                               uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A) noexcept;
   };
+
+  // ---------------------------------------------------------------------------
+  // Compile-time direct shader symbol lookup (strips unused shaders with --gc-sections)
+  // ---------------------------------------------------------------------------
+
+  namespace detail {
+
+    struct VfxShaderPair {
+      EmbeddedFile vs{};
+      EmbeddedFile fs{};
+    };
+
+#if REFLET_EMBED_VULKAN && (!defined(REFLET_HAS_VULKAN) || REFLET_HAS_VULKAN)
+#define REFLET_VFX_HAS_VK 1
+#else
+#define REFLET_VFX_HAS_VK 0
+#endif
+#if REFLET_EMBED_OPENGL && (!defined(REFLET_HAS_OPENGL) || REFLET_HAS_OPENGL)
+#define REFLET_VFX_HAS_GL 1
+#else
+#define REFLET_VFX_HAS_GL 0
+#endif
+#if REFLET_EMBED_OPENGLES && (!defined(REFLET_HAS_OPENGLES) || REFLET_HAS_OPENGLES)
+#define REFLET_VFX_HAS_GLES 1
+#else
+#define REFLET_VFX_HAS_GLES 0
+#endif
+#if REFLET_EMBED_DIRECTX && \
+    (!defined(REFLET_HAS_D3D11) || REFLET_HAS_D3D11 || !defined(REFLET_HAS_D3D12) || REFLET_HAS_D3D12)
+#define REFLET_VFX_HAS_DX 1
+#else
+#define REFLET_VFX_HAS_DX 0
+#endif
+#if REFLET_EMBED_METAL && (!defined(REFLET_HAS_METAL) || REFLET_HAS_METAL)
+#define REFLET_VFX_HAS_MTL 1
+#else
+#define REFLET_VFX_HAS_MTL 0
+#endif
+
+    [[nodiscard]] inline bgfx::RendererType::Enum vfxActiveRenderer() noexcept {
+#if defined(REFLET_SINGLE_GPU_BACKEND) && REFLET_SINGLE_GPU_BACKEND && defined(REFLET_ALLOW_NOOP_RENDERER) && \
+    !REFLET_ALLOW_NOOP_RENDERER
+#if REFLET_VFX_HAS_VK
+      return bgfx::RendererType::Vulkan;
+#elif REFLET_VFX_HAS_GLES
+      return bgfx::RendererType::OpenGLES;
+#elif REFLET_VFX_HAS_GL
+      return bgfx::RendererType::OpenGL;
+#elif REFLET_VFX_HAS_DX
+      return bgfx::RendererType::Direct3D11;
+#elif REFLET_VFX_HAS_MTL
+      return bgfx::RendererType::Metal;
+#endif
+#endif
+      const bgfx::RendererType::Enum r = bgfx::getRendererType();
+      if (r == bgfx::RendererType::Noop || r == bgfx::RendererType::Count) {
+#if REFLET_VFX_HAS_GL
+        return bgfx::RendererType::OpenGL;
+#elif REFLET_VFX_HAS_VK
+        return bgfx::RendererType::Vulkan;
+#elif REFLET_VFX_HAS_GLES
+        return bgfx::RendererType::OpenGLES;
+#elif REFLET_VFX_HAS_DX
+        return bgfx::RendererType::Direct3D11;
+#elif REFLET_VFX_HAS_MTL
+        return bgfx::RendererType::Metal;
+#endif
+      }
+      return r;
+    }
+
+#if REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_MODERN
+#define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv12, ::reflet::kit::vfx_shaders::fs_base##_spv12};
+#elif REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_STANDARD
+#define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv11, ::reflet::kit::vfx_shaders::fs_base##_spv11};
+#elif REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_BASELINE
+#define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv, ::reflet::kit::vfx_shaders::fs_base##_spv};
+#else
+#define REFLET_VFX_PAIR_VK_MODERN(fs_base) return detail::VfxShaderPair{};
+#endif
+
+#if REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_MODERN
+#define REFLET_VFX_PAIR_GL(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl430, ::reflet::kit::vfx_shaders::fs_base##_glsl430};
+#elif REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_STANDARD
+#define REFLET_VFX_PAIR_GL(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl, ::reflet::kit::vfx_shaders::fs_base##_glsl};
+#elif REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_BASELINE
+#define REFLET_VFX_PAIR_GL(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl130, ::reflet::kit::vfx_shaders::fs_base##_glsl130};
+#else
+#define REFLET_VFX_PAIR_GL(fs_base) return detail::VfxShaderPair{};
+#endif
+
+#if REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_MODERN && !defined(__EMSCRIPTEN__)
+#define REFLET_VFX_PAIR_GLES(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl320, ::reflet::kit::vfx_shaders::fs_base##_essl320};
+#elif REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_STANDARD && !defined(__EMSCRIPTEN__)
+#define REFLET_VFX_PAIR_GLES(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl310, ::reflet::kit::vfx_shaders::fs_base##_essl310};
+#elif REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_BASELINE
+#define REFLET_VFX_PAIR_GLES(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl, ::reflet::kit::vfx_shaders::fs_base##_essl};
+#else
+#define REFLET_VFX_PAIR_GLES(fs_base) return detail::VfxShaderPair{};
+#endif
+
+#if REFLET_VFX_HAS_DX && (REFLET_EMBED_TIER_STANDARD || REFLET_EMBED_TIER_MODERN)
+#define REFLET_VFX_PAIR_DX(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_dx, ::reflet::kit::vfx_shaders::fs_base##_dx};
+#elif REFLET_VFX_HAS_DX && REFLET_EMBED_TIER_BASELINE
+#define REFLET_VFX_PAIR_DX(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_dx10, ::reflet::kit::vfx_shaders::fs_base##_dx10};
+#else
+#define REFLET_VFX_PAIR_DX(fs_base) return detail::VfxShaderPair{};
+#endif
+
+#if REFLET_VFX_HAS_MTL
+#define REFLET_VFX_PAIR_MTL(fs_base) \
+  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_mtl, ::reflet::kit::vfx_shaders::fs_base##_mtl};
+#else
+#define REFLET_VFX_PAIR_MTL(fs_base) return detail::VfxShaderPair{};
+#endif
+
+#if defined(REFLET_SINGLE_GPU_BACKEND) && REFLET_SINGLE_GPU_BACKEND && defined(REFLET_ALLOW_NOOP_RENDERER) && \
+    !REFLET_ALLOW_NOOP_RENDERER
+#define REFLET_VFX_SINGLE_BACKEND_MODE 1
+#else
+#define REFLET_VFX_SINGLE_BACKEND_MODE 0
+#endif
+
+#if REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_VK
+#define REFLET_VFX_LOOKUP_PAIR(fs_base) \
+  []() noexcept -> detail::VfxShaderPair { REFLET_VFX_PAIR_VK_MODERN(fs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_GLES
+#define REFLET_VFX_LOOKUP_PAIR(fs_base) \
+  []() noexcept -> detail::VfxShaderPair { REFLET_VFX_PAIR_GLES(fs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_GL
+#define REFLET_VFX_LOOKUP_PAIR(fs_base) \
+  []() noexcept -> detail::VfxShaderPair { REFLET_VFX_PAIR_GL(fs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_DX
+#define REFLET_VFX_LOOKUP_PAIR(fs_base) \
+  []() noexcept -> detail::VfxShaderPair { REFLET_VFX_PAIR_DX(fs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_MTL
+#define REFLET_VFX_LOOKUP_PAIR(fs_base) \
+  []() noexcept -> detail::VfxShaderPair { REFLET_VFX_PAIR_MTL(fs_base); }()
+#else
+#define REFLET_VFX_LOOKUP_PAIR(fs_base)                                       \
+  [](bgfx::RendererType::Enum renderer) noexcept -> detail::VfxShaderPair {   \
+    switch (renderer) {                                                       \
+      case bgfx::RendererType::Vulkan:                                        \
+        REFLET_VFX_PAIR_VK_MODERN(fs_base);                                   \
+      case bgfx::RendererType::OpenGL:                                        \
+        REFLET_VFX_PAIR_GL(fs_base);                                          \
+      case bgfx::RendererType::OpenGLES:                                      \
+        REFLET_VFX_PAIR_GLES(fs_base);                                        \
+      case bgfx::RendererType::Direct3D11:                                    \
+      case bgfx::RendererType::Direct3D12:                                    \
+        REFLET_VFX_PAIR_DX(fs_base);                                          \
+      case bgfx::RendererType::Metal:                                         \
+        REFLET_VFX_PAIR_MTL(fs_base);                                         \
+      default:                                                                \
+        return detail::VfxShaderPair{};                                       \
+    }                                                                         \
+  }(detail::vfxActiveRenderer())
+#endif
+
+#if REFLET_VFX_HAS_VK && (REFLET_EMBED_TIER_STANDARD || REFLET_EMBED_TIER_MODERN)
+#define REFLET_VFX_CS_VK(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_spv11;
+#elif REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_BASELINE
+#define REFLET_VFX_CS_VK(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_spv;
+#else
+#define REFLET_VFX_CS_VK(cs_base) return EmbeddedFile{};
+#endif
+
+#if REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_MODERN
+#define REFLET_VFX_CS_GL(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_glsl430;
+#else
+#define REFLET_VFX_CS_GL(cs_base) return EmbeddedFile{};
+#endif
+
+#if REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_MODERN && !defined(__EMSCRIPTEN__)
+#define REFLET_VFX_CS_GLES(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_essl320;
+#elif REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_STANDARD && !defined(__EMSCRIPTEN__)
+#define REFLET_VFX_CS_GLES(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_essl310;
+#else
+#define REFLET_VFX_CS_GLES(cs_base) return EmbeddedFile{};
+#endif
+
+#if REFLET_VFX_HAS_DX && (REFLET_EMBED_TIER_STANDARD || REFLET_EMBED_TIER_MODERN)
+#define REFLET_VFX_CS_DX(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_dx;
+#else
+#define REFLET_VFX_CS_DX(cs_base) return EmbeddedFile{};
+#endif
+
+#if REFLET_VFX_HAS_MTL
+#define REFLET_VFX_CS_MTL(cs_base) return ::reflet::kit::vfx_shaders::cs_base##_mtl;
+#else
+#define REFLET_VFX_CS_MTL(cs_base) return EmbeddedFile{};
+#endif
+
+#if REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_VK
+#define REFLET_VFX_LOOKUP_CS(cs_base) \
+  []() noexcept -> EmbeddedFile { REFLET_VFX_CS_VK(cs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_GLES
+#define REFLET_VFX_LOOKUP_CS(cs_base) \
+  []() noexcept -> EmbeddedFile { REFLET_VFX_CS_GLES(cs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_GL
+#define REFLET_VFX_LOOKUP_CS(cs_base) \
+  []() noexcept -> EmbeddedFile { REFLET_VFX_CS_GL(cs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_DX
+#define REFLET_VFX_LOOKUP_CS(cs_base) \
+  []() noexcept -> EmbeddedFile { REFLET_VFX_CS_DX(cs_base); }()
+#elif REFLET_VFX_SINGLE_BACKEND_MODE && REFLET_VFX_HAS_MTL
+#define REFLET_VFX_LOOKUP_CS(cs_base) \
+  []() noexcept -> EmbeddedFile { REFLET_VFX_CS_MTL(cs_base); }()
+#else
+#define REFLET_VFX_LOOKUP_CS(cs_base)                               \
+  [](bgfx::RendererType::Enum renderer) noexcept -> EmbeddedFile {  \
+    switch (renderer) {                                             \
+      case bgfx::RendererType::Vulkan:                              \
+        REFLET_VFX_CS_VK(cs_base);                                  \
+      case bgfx::RendererType::OpenGL:                              \
+        REFLET_VFX_CS_GL(cs_base);                                  \
+      case bgfx::RendererType::OpenGLES:                            \
+        REFLET_VFX_CS_GLES(cs_base);                                \
+      case bgfx::RendererType::Direct3D11:                          \
+      case bgfx::RendererType::Direct3D12:                          \
+        REFLET_VFX_CS_DX(cs_base);                                  \
+      case bgfx::RendererType::Metal:                               \
+        REFLET_VFX_CS_MTL(cs_base);                                 \
+      default:                                                      \
+        return EmbeddedFile{};                                      \
+    }                                                               \
+  }(detail::vfxActiveRenderer())
+#endif
+
+  }  // namespace detail
+
+#define REFLET_VFX_DEFINE_PROGRAM_SPEC(id, fs_base)                                     \
+  template <>                                                                           \
+  [[nodiscard]] inline bgfx::ProgramHandle VfxShaderCache::ensureProgram<id>() noexcept { \
+    constexpr auto kIdx = static_cast<std::size_t>(id);                                 \
+    if (const bgfx::ProgramHandle cached = getCachedProgram(kIdx); bgfx::isValid(cached)) { \
+      return cached;                                                                    \
+    }                                                                                   \
+    const detail::VfxShaderPair pair = REFLET_VFX_LOOKUP_PAIR(fs_base);                 \
+    return createProgramFromEmbedded(kIdx, pair.vs, pair.fs);                           \
+  }
+
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kFrameInterp, fs_frame_interp)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kMotionFlow, fs_motion_flow)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kUpsampleTent, fs_upsample_tent)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kLuminanceInit, fs_luminance_init)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kExposureAdapt, fs_exposure_adapt)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kToneMap, fs_tone_map)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kCasSharpen, fs_cas_sharpen)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kMaterialGlass, fs_material_glass)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kMorphMaterial, fs_morph_material)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kDualKawaseDown, fs_kawase_down)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kDualKawaseUp, fs_kawase_up)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kBlurGaussian, fs_blur_gaussian)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kBlurBox, fs_blur_box)
+  REFLET_VFX_DEFINE_PROGRAM_SPEC(VfxProgramId::kBlurProgressive, fs_blur_progressive)
+
+#define REFLET_VFX_DEFINE_COMPUTE_SPEC(id, cs_base)                                            \
+  template <>                                                                                  \
+  [[nodiscard]] inline bgfx::ProgramHandle VfxShaderCache::ensureComputeProgram<id>() noexcept { \
+    constexpr auto kIdx = static_cast<std::size_t>(id);                                        \
+    if (const bgfx::ProgramHandle cached = getCachedComputeProgram(kIdx); bgfx::isValid(cached)) { \
+      return cached;                                                                           \
+    }                                                                                          \
+    const EmbeddedFile cs = REFLET_VFX_LOOKUP_CS(cs_base);                                     \
+    return createComputeProgramFromEmbedded(kIdx, cs);                                         \
+  }
+
+  REFLET_VFX_DEFINE_COMPUTE_SPEC(VfxComputeProgramId::kKawaseDown, cs_kawase_down)
+  REFLET_VFX_DEFINE_COMPUTE_SPEC(VfxComputeProgramId::kKawaseUp, cs_kawase_up)
+  REFLET_VFX_DEFINE_COMPUTE_SPEC(VfxComputeProgramId::kBlurGaussian, cs_blur_gaussian)
+  REFLET_VFX_DEFINE_COMPUTE_SPEC(VfxComputeProgramId::kBlurBox, cs_blur_box)
+
+#undef REFLET_VFX_DEFINE_COMPUTE_SPEC
+#undef REFLET_VFX_DEFINE_PROGRAM_SPEC
+#undef REFLET_VFX_LOOKUP_CS
+#undef REFLET_VFX_CS_MTL
+#undef REFLET_VFX_CS_DX
+#undef REFLET_VFX_CS_GLES
+#undef REFLET_VFX_CS_GL
+#undef REFLET_VFX_CS_VK
+#undef REFLET_VFX_LOOKUP_PAIR
+#undef REFLET_VFX_SINGLE_BACKEND_MODE
+#undef REFLET_VFX_PAIR_MTL
+#undef REFLET_VFX_PAIR_DX
+#undef REFLET_VFX_PAIR_GLES
+#undef REFLET_VFX_PAIR_GL
+#undef REFLET_VFX_PAIR_VK_MODERN
+#undef REFLET_VFX_HAS_MTL
+#undef REFLET_VFX_HAS_DX
+#undef REFLET_VFX_HAS_GLES
+#undef REFLET_VFX_HAS_GL
+#undef REFLET_VFX_HAS_VK
 
 }  // namespace reflet::kit::vfx

@@ -201,7 +201,7 @@ namespace reflet {
                                         flow_eps);
       kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kPrevTex, prev_tex_);
       kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kCurrTex, curr_tex_);
-      if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kMotionFlow)) {
+      if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMotionFlow>(view)) {
         return BGFX_INVALID_HANDLE;
       }
       last_flow_prev_ = prev_tex_;
@@ -220,7 +220,7 @@ namespace reflet {
     kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kCurrTex, curr_tex_);
     kit::vfx::FullscreenPass::setTexture(2u, kit::vfx::VfxUniformId::kFlowTex,
                                          use_motion ? flow_target_.texture() : prev_tex_);
-    if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kFrameInterp)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kFrameInterp>(view)) {
       return BGFX_INVALID_HANDLE;
     }
 

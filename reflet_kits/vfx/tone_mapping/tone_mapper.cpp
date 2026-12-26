@@ -100,7 +100,7 @@ namespace reflet {
     const float exposure_linear = std::pow(2.0f, exposure_bias_);
     kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kTonemapParams, static_cast<float>(mode_),
                                       exposure_linear, has_exposure ? 1.0f : 0.0f, gamma_encode_ ? 1.0f : 0.0f);
-    if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kToneMap)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kToneMap>(view)) {
       return BGFX_INVALID_HANDLE;
     }
 

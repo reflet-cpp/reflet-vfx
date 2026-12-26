@@ -89,7 +89,7 @@ namespace reflet {
                                         lum_init_target_.height());
     kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kSrcTex, source);
     kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kExposureParams, config_.min_log_luminance, 1.0f / range);
-    if (!kit::vfx::FullscreenPass::submit(first_view, kit::vfx::VfxProgramId::kLuminanceInit)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kLuminanceInit>(first_view)) {
       return BGFX_INVALID_HANDLE;
     }
 
@@ -114,7 +114,7 @@ namespace reflet {
     kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kPrevExpTex, exposure_ping_pong_.readTexture());
     kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kExposureAdapt, config_.min_log_luminance, range,
                                       adapt_factor, config_.key_value);
-    if (!kit::vfx::FullscreenPass::submit(adapt_view, kit::vfx::VfxProgramId::kExposureAdapt)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kExposureAdapt>(adapt_view)) {
       return BGFX_INVALID_HANDLE;
     }
 

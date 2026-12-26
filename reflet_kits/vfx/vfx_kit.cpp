@@ -84,6 +84,54 @@ namespace reflet::kit::vfx {
     }
   }
 
+  bgfx::ProgramHandle VfxShaderCache::createProgramFromEmbedded(std::size_t idx,
+                                                                const EmbeddedFile& vs_file,
+                                                                const EmbeddedFile& fs_file) noexcept {
+    if (idx >= kProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
+      return BGFX_INVALID_HANDLE;
+    }
+    syncDeviceGeneration();
+    if (bgfx::isValid(programs_[idx])) {
+      return programs_[idx];
+    }
+    if (vs_file.data == nullptr || vs_file.size <= 0 || fs_file.data == nullptr || fs_file.size <= 0) {
+      return BGFX_INVALID_HANDLE;
+    }
+    const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_file.data, static_cast<uint32_t>(vs_file.size)));
+    const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fs_file.data, static_cast<uint32_t>(fs_file.size)));
+    if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
+      if (bgfx::isValid(vsh)) {
+        bgfx::destroy(vsh);
+      }
+      if (bgfx::isValid(fsh)) {
+        bgfx::destroy(fsh);
+      }
+      return BGFX_INVALID_HANDLE;
+    }
+    programs_[idx] = bgfx::createProgram(vsh, fsh, true);
+    return programs_[idx];
+  }
+
+  bgfx::ProgramHandle VfxShaderCache::createComputeProgramFromEmbedded(std::size_t idx,
+                                                                       const EmbeddedFile& cs_file) noexcept {
+    if (idx >= kComputeProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
+      return BGFX_INVALID_HANDLE;
+    }
+    syncDeviceGeneration();
+    if (bgfx::isValid(compute_programs_[idx])) {
+      return compute_programs_[idx];
+    }
+    if (cs_file.data == nullptr || cs_file.size <= 0) {
+      return BGFX_INVALID_HANDLE;
+    }
+    const bgfx::ShaderHandle cs = bgfx::createShader(bgfx::makeRef(cs_file.data, static_cast<uint32_t>(cs_file.size)));
+    if (!bgfx::isValid(cs)) {
+      return BGFX_INVALID_HANDLE;
+    }
+    compute_programs_[idx] = bgfx::createProgram(cs, true);
+    return compute_programs_[idx];
+  }
+
   bgfx::ProgramHandle VfxShaderCache::ensureProgram(VfxProgramId id) noexcept {
     const auto idx = static_cast<std::size_t>(id);
     if (idx >= kProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
@@ -93,6 +141,7 @@ namespace reflet::kit::vfx {
     if (bgfx::isValid(programs_[idx])) {
       return programs_[idx];
     }
+#if REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP
     const std::string_view fs_name = vfxFragmentShaderName(id);
     if (fs_name.empty()) {
       return BGFX_INVALID_HANDLE;
@@ -123,22 +172,10 @@ namespace reflet::kit::vfx {
         break;
       }
     }
-    if (vs_file.data == nullptr || fs_file.data == nullptr) {
-      return BGFX_INVALID_HANDLE;
-    }
-    const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_file.data, static_cast<uint32_t>(vs_file.size)));
-    const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fs_file.data, static_cast<uint32_t>(fs_file.size)));
-    if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
-      if (bgfx::isValid(vsh)) {
-        bgfx::destroy(vsh);
-      }
-      if (bgfx::isValid(fsh)) {
-        bgfx::destroy(fsh);
-      }
-      return BGFX_INVALID_HANDLE;
-    }
-    programs_[idx] = bgfx::createProgram(vsh, fsh, true);
-    return programs_[idx];
+    return createProgramFromEmbedded(idx, vs_file, fs_file);
+#else
+    return BGFX_INVALID_HANDLE;
+#endif
   }
 
   bgfx::ProgramHandle VfxShaderCache::ensureComputeProgram(VfxComputeProgramId id) noexcept {
@@ -150,6 +187,7 @@ namespace reflet::kit::vfx {
     if (bgfx::isValid(compute_programs_[idx])) {
       return compute_programs_[idx];
     }
+#if REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP
     const std::string_view cs_name = vfxComputeShaderName(id);
     if (cs_name.empty()) {
       return BGFX_INVALID_HANDLE;
@@ -175,15 +213,10 @@ namespace reflet::kit::vfx {
         break;
       }
     }
-    if (cs_file.data == nullptr || cs_file.size == 0) {
-      return BGFX_INVALID_HANDLE;
-    }
-    const bgfx::ShaderHandle cs = bgfx::createShader(bgfx::makeRef(cs_file.data, static_cast<uint32_t>(cs_file.size)));
-    if (!bgfx::isValid(cs)) {
-      return BGFX_INVALID_HANDLE;
-    }
-    compute_programs_[idx] = bgfx::createProgram(cs, true);
-    return compute_programs_[idx];
+    return createComputeProgramFromEmbedded(idx, cs_file);
+#else
+    return BGFX_INVALID_HANDLE;
+#endif
   }
 
   bgfx::UniformHandle VfxShaderCache::ensureUniform(VfxUniformId id) noexcept {

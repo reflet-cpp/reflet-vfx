@@ -91,7 +91,7 @@ namespace reflet {
     kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kSrcTex, source);
     kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kCasParams, 1.0f / static_cast<float>(width_),
                                       1.0f / static_cast<float>(height_), sharpness_, 0.0f);
-    if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kCasSharpen)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kCasSharpen>(view)) {
       return BGFX_INVALID_HANDLE;
     }
 

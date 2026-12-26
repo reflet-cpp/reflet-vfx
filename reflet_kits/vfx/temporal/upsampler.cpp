@@ -133,7 +133,7 @@ namespace reflet {
       state |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
                                               BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
     }
-    if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kUpsampleTent, state)) {
+    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kUpsampleTent>(view, state)) {
       return BGFX_INVALID_HANDLE;
     }
 
@@ -189,7 +189,7 @@ namespace reflet {
                                         filter_radius_ / static_cast<float>(cur_w),
                                         filter_radius_ / static_cast<float>(cur_h), blend_weight_,
                                         (blend_mode_ == UpsampleBlend::Additive && has_detail) ? 1.0f : 0.0f);
-      if (!kit::vfx::FullscreenPass::submit(view, kit::vfx::VfxProgramId::kUpsampleTent)) {
+      if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kUpsampleTent>(view)) {
         return BGFX_INVALID_HANDLE;
       }
 
