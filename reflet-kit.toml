@@ -1,0 +1,12 @@
+schema = 1
+id = "vfx"
+name = "VFX"
+version = "1.0.0"
+kind = "external"
+description = "Post-effects, progressive/frosted blur, bloom, glass & morph materials, CAS sharpen, tone mapping, and temporal pipelines"
+repo = "https://github.com/reflet-cpp/reflet-vfx.git"
+cmake_target = "Reflet::Kit::Vfx"
+cmake_package = "RefletKitVfx"
+headers_prefix = "reflet_kits/vfx"
+min_reflet_abi = 1
+depends = ["Reflet::Graphics"]
