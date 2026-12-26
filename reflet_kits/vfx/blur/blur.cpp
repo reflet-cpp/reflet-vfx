@@ -143,6 +143,33 @@ namespace reflet {
              a.update_interval_frames == b.update_interval_frames && a.progressive == b.progressive;
     }
 
+    void releaseOwnedPoolSlot(TransientTargetPoolBase* pool,
+                              uint8_t& slot,
+                              uint64_t& lease,
+                              bgfx::TextureHandle expected_tex) noexcept {
+      constexpr uint8_t kInvalidSlot = TransientTargetPoolBase::kInvalidSlot;
+      if (pool != nullptr && slot != kInvalidSlot) {
+        const bool lease_ok = (lease != 0u)
+                                  ? (pool->leaseId(slot) == lease)
+                                  : (pool->get(slot) != nullptr && pool->get(slot)->texture().idx == expected_tex.idx);
+        if (lease_ok) {
+          pool->release(slot);
+        }
+      }
+      slot = kInvalidSlot;
+      lease = 0u;
+    }
+
+    [[nodiscard]] bool boundsContains(const Bounds& outer, const Bounds& inner) noexcept {
+      return inner.x >= outer.x - 0.5f && inner.y >= outer.y - 0.5f && inner.right() <= outer.right() + 0.5f &&
+             inner.bottom() <= outer.bottom() + 0.5f;
+    }
+
+    [[nodiscard]] bool isNonEmptyBounds(const Bounds& b) noexcept {
+      return std::isfinite(b.x) && std::isfinite(b.y) && std::isfinite(b.width) && std::isfinite(b.height) &&
+             b.width > 0.0f && b.height > 0.0f;
+    }
+
   }  // namespace
 
   void Blur::setTransientPool(TransientTargetPoolBase* pool) noexcept {
@@ -151,21 +178,42 @@ namespace reflet {
     }
     releaseLeasedOutputSlot();
     if (pool != nullptr && cached_pool_ != nullptr && pool != cached_pool_) {
+      releaseCachedPyramidSlots();
       invalidatePyramidCache();
     }
     transient_pool_ = pool;
   }
 
-  void Blur::releaseLeasedOutputSlot() noexcept {
-    if (leased_output_slot_ != TransientTargetPoolBase::kInvalidSlot && leased_output_pool_ != nullptr &&
-        leased_output_pool_ == transient_pool_) {
-      if (RenderTarget* rt = transient_pool_->get(leased_output_slot_);
-          rt != nullptr && rt->texture().idx == leased_output_tex_.idx) {
-        transient_pool_->release(leased_output_slot_);
+  void Blur::releaseCachedPyramidSlots() noexcept {
+    constexpr uint8_t kInvalidSlot = TransientTargetPoolBase::kInvalidSlot;
+    if (cached_pool_ != nullptr) {
+      const uint8_t near_slot = cached_near_slot_;
+      const uint8_t far_slot = cached_far_slot_;
+      if (far_slot != kInvalidSlot && far_slot != near_slot) {
+        releaseOwnedPoolSlot(cached_pool_, cached_far_slot_, cached_far_lease_, cached_far_tex_);
+      } else {
+        cached_far_slot_ = kInvalidSlot;
+        cached_far_lease_ = 0u;
       }
+      if (near_slot != kInvalidSlot) {
+        releaseOwnedPoolSlot(cached_pool_, cached_near_slot_, cached_near_lease_, cached_near_tex_);
+      }
+    } else {
+      cached_near_slot_ = kInvalidSlot;
+      cached_far_slot_ = kInvalidSlot;
+      cached_near_lease_ = 0u;
+      cached_far_lease_ = 0u;
+    }
+  }
+
+  void Blur::releaseLeasedOutputSlot() noexcept {
+    if (leased_output_pool_ != nullptr && leased_output_pool_ == transient_pool_) {
+      releaseOwnedPoolSlot(leased_output_pool_, leased_output_slot_, leased_output_lease_, leased_output_tex_);
+    } else {
+      leased_output_slot_ = TransientTargetPoolBase::kInvalidSlot;
+      leased_output_lease_ = 0u;
     }
     leased_output_pool_ = nullptr;
-    leased_output_slot_ = TransientTargetPoolBase::kInvalidSlot;
     leased_output_tex_ = BGFX_INVALID_HANDLE;
   }
 
@@ -364,13 +412,8 @@ namespace reflet {
       } else {
         downsample_.releaseTargets();
       }
-      if (cached_pool_ == transient_pool_ && active_frame_seq_ != 0u && cached_frame_seq_ == active_frame_seq_) {
-        if (cached_near_slot_ != TransientTargetPoolBase::kInvalidSlot) {
-          transient_pool_->release(cached_near_slot_);
-        }
-        if (cached_far_slot_ != TransientTargetPoolBase::kInvalidSlot && cached_far_slot_ != cached_near_slot_) {
-          transient_pool_->release(cached_far_slot_);
-        }
+      if (cached_pool_ == transient_pool_) {
+        releaseCachedPyramidSlots();
       }
       for (auto& target : targets_) {
         target = PassTarget{};
@@ -495,6 +538,9 @@ namespace reflet {
     cached_pool_ = nullptr;
     cached_near_slot_ = TransientTargetPoolBase::kInvalidSlot;
     cached_far_slot_ = TransientTargetPoolBase::kInvalidSlot;
+    cached_near_lease_ = 0u;
+    cached_far_lease_ = 0u;
+    cached_pyramid_roi_ = {};
     cached_source_ = BGFX_INVALID_HANDLE;
     cached_near_tex_ = BGFX_INVALID_HANDLE;
     cached_far_tex_ = BGFX_INVALID_HANDLE;
@@ -528,7 +574,8 @@ namespace reflet {
                                 uint64_t frame_seq,
                                 float radius,
                                 const BlurProgressiveConfig& progressive,
-                                bool texture_output) const noexcept {
+                                bool texture_output,
+                                const Bounds* roi) const noexcept {
     if (!initialized_ || !cached_has_pyramid_ || texture_output || frame_seq == 0u || !bgfx::isValid(source) ||
         !hasProgressivePipeline() || !DeviceResource::isCurrent(device_generation_)) {
       return false;
@@ -540,36 +587,57 @@ namespace reflet {
     }
     const bool is_non_uniform_progressive = !progressive.uniform_mode;
     const int32_t quantized_radius = static_cast<int32_t>(std::lround(radius * 2.0f));
+    // Check cheap scalar keys before touching pool leases or textures.
+    if (cached_is_progressive_ != is_non_uniform_progressive || cached_frame_seq_ != frame_seq ||
+        cached_source_.idx != source.idx || cached_src_w_ != src_w || cached_src_h_ != src_h ||
+        cached_quantized_radius_ != quantized_radius || cached_type_ != options_.type ||
+        cached_sample_step_ != options_.sample_step || cached_downsample_levels_ != options_.downsample_levels ||
+        cached_use_compute_ != use_compute_active_ || !bgfx::isValid(cached_near_tex_) ||
+        !bgfx::isValid(cached_far_tex_)) {
+      return false;
+    }
+    if (isNonEmptyBounds(cached_pyramid_roi_)) {
+      const Bounds* consumer_roi = isNonEmptyBounds(progressive.pyramid_roi) ? &progressive.pyramid_roi : roi;
+      if (consumer_roi == nullptr || !isNonEmptyBounds(*consumer_roi) ||
+          !boundsContains(cached_pyramid_roi_, *consumer_roi)) {
+        return false;
+      }
+    }
     const bool use_pool = (transient_pool_ != nullptr && !isSeparable(options_.type));
     constexpr uint8_t kInvalidSlot = TransientTargetPoolBase::kInvalidSlot;
-    const bool pool_cache_valid =
-        use_pool ? (cached_pool_ == transient_pool_ && cached_near_slot_ != kInvalidSlot &&
-                    cached_far_slot_ != kInvalidSlot && transient_pool_->get(cached_near_slot_) != nullptr &&
-                    transient_pool_->get(cached_far_slot_) != nullptr &&
-                    transient_pool_->get(cached_near_slot_)->texture().idx == cached_near_tex_.idx &&
-                    transient_pool_->get(cached_far_slot_)->texture().idx == cached_far_tex_.idx)
-                 : (cached_pool_ == nullptr);
-    return pool_cache_valid && cached_is_progressive_ == is_non_uniform_progressive && cached_frame_seq_ == frame_seq &&
-           cached_source_.idx == source.idx && cached_src_w_ == src_w && cached_src_h_ == src_h &&
-           cached_quantized_radius_ == quantized_radius && cached_type_ == options_.type &&
-           cached_sample_step_ == options_.sample_step && cached_downsample_levels_ == options_.downsample_levels &&
-           cached_use_compute_ == use_compute_active_ && bgfx::isValid(cached_near_tex_) &&
-           bgfx::isValid(cached_far_tex_);
+    if (!use_pool) {
+      return cached_pool_ == nullptr;
+    }
+    if (cached_pool_ != transient_pool_ || cached_near_slot_ == kInvalidSlot || cached_far_slot_ == kInvalidSlot) {
+      return false;
+    }
+    if (cached_near_lease_ != 0u && transient_pool_->leaseId(cached_near_slot_) != cached_near_lease_) {
+      return false;
+    }
+    if (cached_far_lease_ != 0u && transient_pool_->leaseId(cached_far_slot_) != cached_far_lease_) {
+      return false;
+    }
+    RenderTarget* near_rt = transient_pool_->get(cached_near_slot_);
+    RenderTarget* far_rt = transient_pool_->get(cached_far_slot_);
+    return near_rt != nullptr && far_rt != nullptr && near_rt->texture().idx == cached_near_tex_.idx &&
+           far_rt->texture().idx == cached_far_tex_.idx;
   }
 
   bool Blur::willHitPyramidCache(bgfx::TextureHandle source,
                                  uint16_t src_w,
                                  uint16_t src_h,
-                                 const PostEffectParams& params) const noexcept {
+                                 const PostEffectParams& params,
+                                 const Bounds* roi) const noexcept {
     if (params.user_data == nullptr || params.p[2] <= 0.5f) {
       return false;
     }
     const auto* cfg = static_cast<const BlurProgressiveConfig*>(params.user_data);
-    return canHitPyramidCache(source, src_w, src_h, cfg->frame_seq, params.p[0], *cfg, false);
+    return canHitPyramidCache(source, src_w, src_h, cfg->frame_seq, params.p[0], *cfg, false, roi);
   }
 
   void Blur::destroyTargets() noexcept {
     releaseLeasedOutputSlot();
+    releaseCachedPyramidSlots();
     for (auto& target : targets_) {
       target = PassTarget{};
     }
@@ -1242,7 +1310,7 @@ namespace reflet {
     const int32_t quantized_radius = static_cast<int32_t>(std::lround(options_.radius * 2.0f));
     constexpr uint8_t kInvalidSlot = TransientTargetPoolBase::kInvalidSlot;
     const bool pyramid_cache_hit = canHitPyramidCache(source, source_width, source_height, active_frame_seq_,
-                                                      options_.radius, options_.progressive, texture_output);
+                                                      options_.radius, options_.progressive, texture_output, roi);
     const uint32_t max_views = bgfx::getCaps()->limits.maxViews;
     if (pyramid_cache_hit) {
       if (static_cast<uint32_t>(first_view) + 1u > max_views) {
@@ -1257,7 +1325,28 @@ namespace reflet {
       return BGFX_INVALID_HANDLE;
     }
 
-    const Bounds* pyramid_roi = (use_progressive_shader && active_frame_seq_ != 0u) ? nullptr : roi;
+    const Bounds* coverage_roi = nullptr;
+    if (use_progressive_shader && active_frame_seq_ != 0u) {
+      if (isNonEmptyBounds(options_.progressive.pyramid_roi)) {
+        coverage_roi = &options_.progressive.pyramid_roi;
+      }
+    } else {
+      coverage_roi = roi;
+    }
+    Bounds expanded_pyramid_roi{};
+    const Bounds* pyramid_roi = nullptr;
+    if (coverage_roi != nullptr && isNonEmptyBounds(*coverage_roi)) {
+      const float clamped_r = std::clamp(options_.radius, 0.0f, 250.0f);
+      const float margin = std::ceil(clamped_r * 3.0f) + 16.0f;
+      const Bounds full_target(0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_));
+      expanded_pyramid_roi = coverage_roi->expanded(margin, margin).intersection(full_target);
+      const bool covers_full = expanded_pyramid_roi.x <= 0.0f && expanded_pyramid_roi.y <= 0.0f &&
+                               expanded_pyramid_roi.right() >= static_cast<float>(width_) &&
+                               expanded_pyramid_roi.bottom() >= static_cast<float>(height_);
+      if (!covers_full && isNonEmptyBounds(expanded_pyramid_roi)) {
+        pyramid_roi = &expanded_pyramid_roi;
+      }
+    }
 
     if (!use_pool && options_.update_interval_frames > 1) {
       pacer_.setUpdateIntervalFrames(options_.update_interval_frames);
@@ -1399,16 +1488,10 @@ namespace reflet {
 
     bgfx::ViewId view_cursor = first_view;
     if (use_pool) {
-      // Release any previously leased texture_output slot before acquiring fresh pyramid slots.
+      // Release any previously leased output or cached pyramid slots belonging to this pool before acquiring fresh ones.
       releaseLeasedOutputSlot();
-      // Release stale cached slots only within the same frame epoch (endPass calls releaseAll()).
-      if (cached_pool_ == transient_pool_ && active_frame_seq_ != 0u && cached_frame_seq_ == active_frame_seq_) {
-        if (cached_near_slot_ != kInvalidSlot) {
-          transient_pool_->release(cached_near_slot_);
-        }
-        if (cached_far_slot_ != kInvalidSlot && cached_far_slot_ != cached_near_slot_) {
-          transient_pool_->release(cached_far_slot_);
-        }
+      if (cached_pool_ == transient_pool_) {
+        releaseCachedPyramidSlots();
       }
       invalidatePyramidCache();
 
@@ -1560,6 +1643,9 @@ namespace reflet {
             cached_pool_ = transient_pool_;
             cached_near_slot_ = near_slot;
             cached_far_slot_ = far_slot;
+            cached_near_lease_ = (near_slot != kInvalidSlot) ? transient_pool_->leaseId(near_slot) : 0u;
+            cached_far_lease_ = (far_slot != kInvalidSlot) ? transient_pool_->leaseId(far_slot) : 0u;
+            cached_pyramid_roi_ = (coverage_roi != nullptr && isNonEmptyBounds(*coverage_roi)) ? *coverage_roi : Bounds{};
             cached_source_ = source;
             cached_near_tex_ = near_tex;
             cached_far_tex_ = far_tex;
@@ -1607,6 +1693,7 @@ namespace reflet {
         if (far_slot != kInvalidSlot && bgfx::isValid(far_tex)) {
           leased_output_pool_ = transient_pool_;
           leased_output_slot_ = far_slot;
+          leased_output_lease_ = transient_pool_->leaseId(far_slot);
           leased_output_tex_ = far_tex;
         }
       }
@@ -1682,6 +1769,7 @@ namespace reflet {
       const bgfx::ViewId final_view = view_cursor++;
       if (use_progressive_shader) {
         if (active_frame_seq_ != 0u && bgfx::isValid(near_tex) && bgfx::isValid(far_tex)) {
+          cached_pyramid_roi_ = (coverage_roi != nullptr && isNonEmptyBounds(*coverage_roi)) ? *coverage_roi : Bounds{};
           cached_source_ = source;
           cached_near_tex_ = near_tex;
           cached_far_tex_ = far_tex;

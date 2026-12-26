@@ -359,7 +359,8 @@ namespace reflet {
     [[nodiscard]] bool willHitPyramidCache(bgfx::TextureHandle source,
                                            uint16_t src_w,
                                            uint16_t src_h,
-                                           const PostEffectParams& params) const noexcept;
+                                           const PostEffectParams& params,
+                                           const Bounds* roi = nullptr) const noexcept;
     /// @brief Sets an optional transient target pool for non-separable DualKawase/Frosted passes.
     /// When null, `Blur` uses its own internal render targets.
     void setTransientPool(TransientTargetPoolBase* pool) noexcept;
@@ -458,8 +459,10 @@ namespace reflet {
                                           uint64_t frame_seq,
                                           float radius,
                                           const BlurProgressiveConfig& progressive,
-                                          bool texture_output) const noexcept;
+                                          bool texture_output,
+                                          const Bounds* roi = nullptr) const noexcept;
     void invalidatePyramidCache() noexcept;
+    void releaseCachedPyramidSlots() noexcept;
     void releaseLeasedOutputSlot() noexcept;
     bool createTargets(uint16_t width,
                        uint16_t height,
@@ -501,6 +504,10 @@ namespace reflet {
     uint8_t cached_near_slot_{TransientTargetPoolBase::kInvalidSlot};
     uint8_t cached_far_slot_{TransientTargetPoolBase::kInvalidSlot};
     uint8_t leased_output_slot_{TransientTargetPoolBase::kInvalidSlot};
+    uint64_t cached_near_lease_{0u};
+    uint64_t cached_far_lease_{0u};
+    uint64_t leased_output_lease_{0u};
+    Bounds cached_pyramid_roi_{};
     bgfx::TextureHandle leased_output_tex_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle cached_source_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle cached_near_tex_ = BGFX_INVALID_HANDLE;

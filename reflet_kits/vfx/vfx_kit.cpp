@@ -474,6 +474,11 @@ namespace reflet::kit::vfx {
         return;
       }
 
+      if (req.max_views == 0u || !bgfx::isValid(req.source) || req.width == 0u || req.height == 0u ||
+          req.shader_cache == nullptr) {
+        return;
+      }
+
       VfxHookState& state = hookState();
       const uint64_t gen = DeviceResource::currentGeneration();
       if (state.backdrop_blur.isInitialized() && !DeviceResource::isCurrent(state.device_gen)) {
@@ -503,7 +508,8 @@ namespace reflet::kit::vfx {
       state.blur_w = req.width;
       state.blur_h = req.height;
 
-      const bool cache_hit = state.backdrop_blur.willHitPyramidCache(req.source, eff_src_w, eff_src_h, req.params);
+      const bool cache_hit =
+          state.backdrop_blur.willHitPyramidCache(req.source, eff_src_w, eff_src_h, req.params, req.roi);
       const uint8_t required_views = cache_hit ? uint8_t{1u} : state.backdrop_blur.effectPassCount();
       if (req.max_views < required_views) {
         state.backdrop_blur.setTransientPool(nullptr);
