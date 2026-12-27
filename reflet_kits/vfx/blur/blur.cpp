@@ -7,6 +7,14 @@
 #include <numbers>
 #include <utility>
 
+#ifndef REFLET_HAS_VFX_GAUSSIAN_BLUR
+#define REFLET_HAS_VFX_GAUSSIAN_BLUR 1
+#endif
+
+#ifndef REFLET_HAS_VFX_BOX_BLUR
+#define REFLET_HAS_VFX_BOX_BLUR 1
+#endif
+
 namespace reflet {
 
   namespace {
@@ -28,12 +36,27 @@ namespace reflet {
 #endif
     }
 
+    constexpr BlurType resolveBlurTypeFallback(BlurType type) noexcept {
+#if !REFLET_HAS_VFX_GAUSSIAN_BLUR && REFLET_BLUR_HAS_KAWASE
+      if (type == BlurType::Gaussian) {
+        return BlurType::DualKawase;
+      }
+#endif
+#if !REFLET_HAS_VFX_BOX_BLUR && REFLET_BLUR_HAS_KAWASE
+      if (type == BlurType::Box) {
+        return BlurType::DualKawase;
+      }
+#endif
+      return type;
+    }
+
     constexpr bool isSeparable(BlurType type) noexcept {
 #if REFLET_BLUR_HAS_GAUSSIAN && REFLET_BLUR_HAS_BOX
       return type == BlurType::Gaussian || type == BlurType::Box;
-#elif REFLET_BLUR_HAS_GAUSSIAN || REFLET_BLUR_HAS_BOX
-      static_cast<void>(type);
-      return true;
+#elif REFLET_BLUR_HAS_GAUSSIAN
+      return type == BlurType::Gaussian;
+#elif REFLET_BLUR_HAS_BOX
+      return type == BlurType::Box;
 #else
       static_cast<void>(type);
       return false;
@@ -249,6 +272,7 @@ namespace reflet {
                      const ShaderCache& cache,
                      BlurOptions options,
                      bool texture_output) noexcept {
+    options.type = resolveBlurTypeFallback(options.type);
     if (width == 0 || height == 0 || options.downsample_levels > Downsampler::kMaxLevels ||
         options.type > BlurType::Box || !isBlurTypeEnabled(options.type) || options.format > BlurFormat::Rgba16F ||
         options.precision > BlurPrecision::Full || !std::isfinite(options.radius) || options.radius < 0.0f ||
@@ -274,6 +298,7 @@ namespace reflet {
       }
 #endif
 #if REFLET_BLUR_HAS_KAWASE
+      static_cast<void>(type);
       return compute_kawase_supported_;
 #else
       static_cast<void>(type);
@@ -823,6 +848,7 @@ namespace reflet {
   }
 
   void Blur::setType(BlurType type) noexcept {
+    type = resolveBlurTypeFallback(type);
     if (!initialized_) {
       options_.type = type;
       return;

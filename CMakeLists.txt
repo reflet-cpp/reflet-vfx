@@ -19,6 +19,8 @@ if(NOT DEFINED REFLET_BLUR_FIXED_TYPE)
   set_property(CACHE REFLET_BLUR_FIXED_TYPE PROPERTY STRINGS NONE DualKawase Frosted Gaussian Box)
 endif()
 option(REFLET_ENABLE_PROGRESSIVE_BLUR "Enable single-pass progressive blur shader and cached pyramid targets" ON)
+option(REFLET_VFX_ENABLE_GAUSSIAN_BLUR "Enable separable Gaussian blur shader and path in RefletKitVfx" ON)
+option(REFLET_VFX_ENABLE_BOX_BLUR "Enable separable Box blur shader and path in RefletKitVfx" ON)
 
 string(TOUPPER "${REFLET_BLUR_FIXED_TYPE}" _reflet_blur_fixed_type_upper)
 if(_reflet_blur_fixed_type_upper STREQUAL "NONE" OR _reflet_blur_fixed_type_upper STREQUAL "")
@@ -76,6 +78,8 @@ target_compile_definitions(RefletKitVfx PUBLIC
   REFLET_BLUR_FIXED_TYPE=${_reflet_blur_fixed_type_id}
   REFLET_HAS_PROGRESSIVE_BLUR=$<BOOL:${REFLET_ENABLE_PROGRESSIVE_BLUR}>
   REFLET_HAS_COMPUTE_BLUR=$<IF:$<AND:$<BOOL:${REFLET_KIT_COMPUTE}>,$<BOOL:${REFLET_ENABLE_COMPUTE_BLUR}>>,1,0>
+  REFLET_HAS_VFX_GAUSSIAN_BLUR=$<BOOL:${REFLET_VFX_ENABLE_GAUSSIAN_BLUR}>
+  REFLET_HAS_VFX_BOX_BLUR=$<BOOL:${REFLET_VFX_ENABLE_BOX_BLUR}>
 )
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

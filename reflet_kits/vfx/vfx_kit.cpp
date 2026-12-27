@@ -164,7 +164,14 @@ namespace reflet::kit::vfx {
     EmbeddedFile vs_file{};
     EmbeddedFile fs_file{};
     for (const std::string_view suffix : backendShaderSuffixes()) {
-      const EmbeddedFile v = findEmbedded(kVfxQuadVertexShader, suffix);
+      char suf[24]{};
+      if (suffix.empty() || suffix.size() >= sizeof(suf)) {
+        continue;
+      }
+      for (std::size_t i = 0; i < suffix.size(); ++i) {
+        suf[i] = suffix[i];
+      }
+      const EmbeddedFile v = detail::vfxSharedQuadVs(suf);
       const EmbeddedFile f = findEmbedded(fs_name, suffix);
       if (v.data != nullptr && v.size > 0 && f.data != nullptr && f.size > 0) {
         vs_file = v;

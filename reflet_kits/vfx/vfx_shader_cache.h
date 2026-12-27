@@ -62,8 +62,8 @@ namespace reflet::kit::vfx {
   /// @brief Uniform array element budget for morph material buffers (matches `MorphMaterial::kMaxElements`).
   inline constexpr uint16_t kVfxMaxMorphElements = 8u;
 
-  /// @brief Shared fullscreen quad vertex shader base name inside `reflet::kit::vfx_shaders`.
-  inline constexpr std::string_view kVfxQuadVertexShader = "vs_vfx_quad";
+  /// @brief Shared fullscreen quad vertex shader base name reused from `reflet::shaders`.
+  inline constexpr std::string_view kVfxQuadVertexShader = "vs_post_quad";
 
   /// @brief Identifiers for precompiled fragment programs owned by `VfxShaderCache`.
   enum class VfxProgramId : uint8_t {
@@ -516,6 +516,12 @@ namespace reflet::kit::vfx {
       EmbeddedFile fs{};
     };
 
+    [[nodiscard]] inline EmbeddedFile vfxSharedQuadVs(const char* suffix) noexcept {
+      const std::span<const uint8_t> bytes = ::reflet::ShaderCache::embeddedPostQuadVertexShader(suffix);
+      return EmbeddedFile{"vs_post_quad", reinterpret_cast<const unsigned char*>(bytes.data()),
+                          static_cast<int>(bytes.size())};
+    }
+
 #if REFLET_EMBED_VULKAN && (!defined(REFLET_HAS_VULKAN) || REFLET_HAS_VULKAN)
 #define REFLET_VFX_HAS_VK 1
 #else
@@ -577,56 +583,56 @@ namespace reflet::kit::vfx {
 
 #if REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_MODERN
 #define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv12, ::reflet::kit::vfx_shaders::fs_base##_spv12};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_spv12"), ::reflet::kit::vfx_shaders::fs_base##_spv12};
 #elif REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_STANDARD
 #define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv11, ::reflet::kit::vfx_shaders::fs_base##_spv11};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_spv11"), ::reflet::kit::vfx_shaders::fs_base##_spv11};
 #elif REFLET_VFX_HAS_VK && REFLET_EMBED_TIER_BASELINE
 #define REFLET_VFX_PAIR_VK_MODERN(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_spv, ::reflet::kit::vfx_shaders::fs_base##_spv};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_spv"), ::reflet::kit::vfx_shaders::fs_base##_spv};
 #else
 #define REFLET_VFX_PAIR_VK_MODERN(fs_base) return detail::VfxShaderPair{};
 #endif
 
 #if REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_MODERN
 #define REFLET_VFX_PAIR_GL(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl430, ::reflet::kit::vfx_shaders::fs_base##_glsl430};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_glsl430"), ::reflet::kit::vfx_shaders::fs_base##_glsl430};
 #elif REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_STANDARD
 #define REFLET_VFX_PAIR_GL(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl, ::reflet::kit::vfx_shaders::fs_base##_glsl};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_glsl"), ::reflet::kit::vfx_shaders::fs_base##_glsl};
 #elif REFLET_VFX_HAS_GL && REFLET_EMBED_TIER_BASELINE
 #define REFLET_VFX_PAIR_GL(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_glsl130, ::reflet::kit::vfx_shaders::fs_base##_glsl130};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_glsl130"), ::reflet::kit::vfx_shaders::fs_base##_glsl130};
 #else
 #define REFLET_VFX_PAIR_GL(fs_base) return detail::VfxShaderPair{};
 #endif
 
 #if REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_MODERN && !defined(__EMSCRIPTEN__)
 #define REFLET_VFX_PAIR_GLES(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl320, ::reflet::kit::vfx_shaders::fs_base##_essl320};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_essl320"), ::reflet::kit::vfx_shaders::fs_base##_essl320};
 #elif REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_STANDARD && !defined(__EMSCRIPTEN__)
 #define REFLET_VFX_PAIR_GLES(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl310, ::reflet::kit::vfx_shaders::fs_base##_essl310};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_essl310"), ::reflet::kit::vfx_shaders::fs_base##_essl310};
 #elif REFLET_VFX_HAS_GLES && REFLET_EMBED_TIER_BASELINE
 #define REFLET_VFX_PAIR_GLES(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_essl, ::reflet::kit::vfx_shaders::fs_base##_essl};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_essl"), ::reflet::kit::vfx_shaders::fs_base##_essl};
 #else
 #define REFLET_VFX_PAIR_GLES(fs_base) return detail::VfxShaderPair{};
 #endif
 
 #if REFLET_VFX_HAS_DX && (REFLET_EMBED_TIER_STANDARD || REFLET_EMBED_TIER_MODERN)
 #define REFLET_VFX_PAIR_DX(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_dx, ::reflet::kit::vfx_shaders::fs_base##_dx};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_dx"), ::reflet::kit::vfx_shaders::fs_base##_dx};
 #elif REFLET_VFX_HAS_DX && REFLET_EMBED_TIER_BASELINE
 #define REFLET_VFX_PAIR_DX(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_dx10, ::reflet::kit::vfx_shaders::fs_base##_dx10};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_dx10"), ::reflet::kit::vfx_shaders::fs_base##_dx10};
 #else
 #define REFLET_VFX_PAIR_DX(fs_base) return detail::VfxShaderPair{};
 #endif
 
 #if REFLET_VFX_HAS_MTL
 #define REFLET_VFX_PAIR_MTL(fs_base) \
-  return detail::VfxShaderPair{::reflet::kit::vfx_shaders::vs_vfx_quad_mtl, ::reflet::kit::vfx_shaders::fs_base##_mtl};
+  return detail::VfxShaderPair{detail::vfxSharedQuadVs("_mtl"), ::reflet::kit::vfx_shaders::fs_base##_mtl};
 #else
 #define REFLET_VFX_PAIR_MTL(fs_base) return detail::VfxShaderPair{};
 #endif
