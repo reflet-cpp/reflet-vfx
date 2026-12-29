@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build & test (RefletMockBackendTests)
+    name: Build & test (RefletVfxMockBackendTests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,7 +26,7 @@ jobs:
           path: reflet-vfx
           persist-credentials: false
 
-      - name: Checkout Reflet, build Release, and run RefletMockBackendTests
+      - name: Checkout Reflet, build Release, and run RefletVfxMockBackendTests
         env:
           GH_TOKEN: ${{ secrets.REFLET_GITHUB_TOKEN || secrets.REFLET_REPO_TOKEN }}
           REFLET_GITHUB_TOKEN: ${{ secrets.REFLET_GITHUB_TOKEN || secrets.REFLET_REPO_TOKEN }}
@@ -40,15 +40,13 @@ jobs:
           git clone --depth=1 --recurse-submodules "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/reflet.git" reflet
           sudo apt-get update
           sudo apt-get install -y libx11-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev mesa-vulkan-drivers xvfb ninja-build libssl-dev libzstd-dev liblzma-dev pkg-config curl
-          chmod +x reflet/CMake/reflet_tools/shaderc/linux/shaderc
           cmake -S reflet -B reflet/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DREFLET_BUILD_TESTS=ON \
-            -DREFLET_BUILD_DEMO=OFF \
             -DREFLET_BUILD_BENCH=OFF \
             -DREFLET_EMBED_DEFAULT_FONTS=ON \
             -DREFLET_EMBED_DEFAULT_IMAGES=ON \
             -DREFLET_KIT_VFX=ON \
             -DREFLET_KIT_VFX_DIR="$PWD/reflet-vfx"
-          cmake --build reflet/build --target RefletKitVfx reflet_mock_backend_tests --parallel
-          xvfb-run -a ctest --test-dir reflet/build -R "^RefletMockBackendTests$" --output-on-failure
+          cmake --build reflet/build --target RefletKitVfx reflet_vfx_mock_backend_tests --parallel
+          xvfb-run -a ctest --test-dir reflet/build -R "^RefletVfxMockBackendTests$" --output-on-failure

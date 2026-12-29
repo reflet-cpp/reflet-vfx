@@ -193,135 +193,138 @@ namespace reflet::test {
 #if !__has_include(<reflet_kits/media/gif.h>) || !__has_include(<reflet_images.h>)
     GTEST_SKIP() << "Requires Reflet::Kit::Media and embedded image registry";
 #else
-    namespace tv = reflet::test_visual;
-    const auto spinner = reflet::images::ImageRegistry::find("animated/spinner");
-    ASSERT_NE(spinner, nullptr);
-    ASSERT_NE(spinner->file, nullptr);
+    if constexpr (reflet::images::ImageRegistry::count() == 0u) {
+      GTEST_SKIP() << "Requires embedded image assets (REFLET_EMBED_DEFAULT_IMAGES=ON)";
+    } else {
+      namespace tv = reflet::test_visual;
+      const auto spinner = reflet::images::ImageRegistry::find("animated/spinner");
+      ASSERT_NE(spinner, nullptr);
+      ASSERT_NE(spinner->file, nullptr);
 
-    reflet::GifAnimation<16> gif1;
-    reflet::GifAnimation<16> gif2;
-    ASSERT_TRUE(gif1.loadFromEmbedded(*spinner->file));
-    ASSERT_TRUE(gif2.loadFromEmbedded(*spinner->file));
-    ASSERT_GE(gif1.frameCount(), 3u);
-    // Advance gif2 to frame 1 so gif1 (red) and gif2 (green) have distinct decoded pixels.
-    gif2.update(gif2.currentFrame().delay_ms);
-    ASSERT_TRUE(gif1.syncGpuTexture());
-    ASSERT_TRUE(gif2.syncGpuTexture());
-    ASSERT_TRUE(gif1.hasGpuTexture());
-    ASSERT_TRUE(gif2.hasGpuTexture());
+      reflet::GifAnimation<16> gif1;
+      reflet::GifAnimation<16> gif2;
+      ASSERT_TRUE(gif1.loadFromEmbedded(*spinner->file));
+      ASSERT_TRUE(gif2.loadFromEmbedded(*spinner->file));
+      ASSERT_GE(gif1.frameCount(), 3u);
+      // Advance gif2 to frame 1 so gif1 (red) and gif2 (green) have distinct decoded pixels.
+      gif2.update(gif2.currentFrame().delay_ms);
+      ASSERT_TRUE(gif1.syncGpuTexture());
+      ASSERT_TRUE(gif2.syncGpuTexture());
+      ASSERT_TRUE(gif1.hasGpuTexture());
+      ASSERT_TRUE(gif2.hasGpuTexture());
 
-    // Contrasting global SpriteAtlas (solid magenta) must NOT hijack GIF draws.
-    constexpr uint16_t kAtlasSz = 16;
-    std::vector<uint8_t> magenta_px(static_cast<std::size_t>(kAtlasSz) * kAtlasSz * 4u, 0u);
-    for (std::size_t i = 0u; i < static_cast<std::size_t>(kAtlasSz) * kAtlasSz; ++i) {
-      magenta_px[i * 4u + 0u] = 255u;
-      magenta_px[i * 4u + 1u] = 0u;
-      magenta_px[i * 4u + 2u] = 255u;
-      magenta_px[i * 4u + 3u] = 255u;
-    }
-    reflet::SpriteAtlas atlas;
-    ASSERT_TRUE(atlas.createFromRgba(magenta_px.data(), kAtlasSz, kAtlasSz));
-
-    reflet::ImageRegion sprite_reg{};
-    sprite_reg.width = static_cast<float>(kAtlasSz);
-    sprite_reg.height = static_cast<float>(kAtlasSz);
-    sprite_reg.u0 = 0.0f;
-    sprite_reg.v0 = 0.0f;
-    sprite_reg.u1 = 1.0f;
-    sprite_reg.v1 = 1.0f;
-
-    constexpr uint16_t kW = 256;
-    constexpr uint16_t kH = 96;
-    Layer out_layer;
-    ASSERT_TRUE(out_layer.initialize(kW, kH));
-    Canvas canvas;
-    ASSERT_TRUE(canvas.initialize(kW, kH, s_shaders));
-
-    auto renderScene = [&]() {
-      bgfx::setViewClear(0, BGFX_CLEAR_COLOR, 0x000000ffu, 1.0f, 0);
-      canvas.beginFrame(0, kW, kH, out_layer.framebuffer());
-      canvas.spriteAtlas(&atlas);
-      canvas.color(Color(255, 255, 255, 255));
-      canvas.image(gif1, Bounds(16.0f, 24.0f, 48.0f, 48.0f));
-      canvas.roundedImage(gif2, Bounds(76.0f, 24.0f, 48.0f, 48.0f), 10.0f);
-      canvas.image(sprite_reg, Bounds(136.0f, 24.0f, 48.0f, 48.0f));
-      canvas.drawTexture(gif1.texture(), Bounds(196.0f, 24.0f, 48.0f, 48.0f), false, false);
-      canvas.endFrame();
-      const auto read_view = canvas.nextViewId();
-      auto px = readbackTexture(out_layer.texture(), kW, kH, read_view);
-      for (bgfx::ViewId v = 0; v <= read_view; ++v) {
-        bgfx::resetView(v);
+      // Contrasting global SpriteAtlas (solid magenta) must NOT hijack GIF draws.
+      constexpr uint16_t kAtlasSz = 16;
+      std::vector<uint8_t> magenta_px(static_cast<std::size_t>(kAtlasSz) * kAtlasSz * 4u, 0u);
+      for (std::size_t i = 0u; i < static_cast<std::size_t>(kAtlasSz) * kAtlasSz; ++i) {
+        magenta_px[i * 4u + 0u] = 255u;
+        magenta_px[i * 4u + 1u] = 0u;
+        magenta_px[i * 4u + 2u] = 255u;
+        magenta_px[i * 4u + 3u] = 255u;
       }
-      return px;
-    };
+      reflet::SpriteAtlas atlas;
+      ASSERT_TRUE(atlas.createFromRgba(magenta_px.data(), kAtlasSz, kAtlasSz));
 
-    const auto pixels = renderScene();
-    ASSERT_EQ(pixels.size(), static_cast<std::size_t>(kW) * kH * 4u);
+      reflet::ImageRegion sprite_reg{};
+      sprite_reg.width = static_cast<float>(kAtlasSz);
+      sprite_reg.height = static_cast<float>(kAtlasSz);
+      sprite_reg.u0 = 0.0f;
+      sprite_reg.v0 = 0.0f;
+      sprite_reg.u1 = 1.0f;
+      sprite_reg.v1 = 1.0f;
 
-    const auto extractPatch = [&](uint16_t ox, uint16_t oy, uint16_t pw, uint16_t ph) {
-      std::vector<uint8_t> out(static_cast<std::size_t>(pw) * ph * 4u, 0u);
-      for (uint16_t y = 0u; y < ph; ++y) {
-        for (uint16_t x = 0u; x < pw; ++x) {
-          const std::size_t src_i = (static_cast<std::size_t>(oy + y) * kW + (ox + x)) * 4u;
-          const std::size_t dst_i = (static_cast<std::size_t>(y) * pw + x) * 4u;
-          std::memcpy(&out[dst_i], &pixels[src_i], 4u);
+      constexpr uint16_t kW = 256;
+      constexpr uint16_t kH = 96;
+      Layer out_layer;
+      ASSERT_TRUE(out_layer.initialize(kW, kH));
+      Canvas canvas;
+      ASSERT_TRUE(canvas.initialize(kW, kH, s_shaders));
+
+      auto renderScene = [&]() {
+        bgfx::setViewClear(0, BGFX_CLEAR_COLOR, 0x000000ffu, 1.0f, 0);
+        canvas.beginFrame(0, kW, kH, out_layer.framebuffer());
+        canvas.spriteAtlas(&atlas);
+        canvas.color(Color(255, 255, 255, 255));
+        canvas.image(gif1, Bounds(16.0f, 24.0f, 48.0f, 48.0f));
+        canvas.roundedImage(gif2, Bounds(76.0f, 24.0f, 48.0f, 48.0f), 10.0f);
+        canvas.image(sprite_reg, Bounds(136.0f, 24.0f, 48.0f, 48.0f));
+        canvas.drawTexture(gif1.texture(), Bounds(196.0f, 24.0f, 48.0f, 48.0f), false, false);
+        canvas.endFrame();
+        const auto read_view = canvas.nextViewId();
+        auto px = readbackTexture(out_layer.texture(), kW, kH, read_view);
+        for (bgfx::ViewId v = 0; v <= read_view; ++v) {
+          bgfx::resetView(v);
         }
-      }
-      return out;
-    };
+        return px;
+      };
 
-    // Regular sprite must come from the global magenta SpriteAtlas.
-    const RgbaPixel sprite_px = samplePixel(pixels, kW, 160, 48);
-    EXPECT_EQ(sprite_px.r, 255u);
-    EXPECT_EQ(sprite_px.g, 0u);
-    EXPECT_EQ(sprite_px.b, 255u);
+      const auto pixels = renderScene();
+      ASSERT_EQ(pixels.size(), static_cast<std::size_t>(kW) * kH * 4u);
 
-    // Explicit drawTexture reference must show gif1 frame 0 (red center).
-    const RgbaPixel explicit_ref = samplePixel(pixels, kW, 220, 48);
-    EXPECT_EQ(explicit_ref.r, 255u);
-    EXPECT_EQ(explicit_ref.g, 0u);
-    EXPECT_EQ(explicit_ref.b, 0u);
+      const auto extractPatch = [&](uint16_t ox, uint16_t oy, uint16_t pw, uint16_t ph) {
+        std::vector<uint8_t> out(static_cast<std::size_t>(pw) * ph * 4u, 0u);
+        for (uint16_t y = 0u; y < ph; ++y) {
+          for (uint16_t x = 0u; x < pw; ++x) {
+            const std::size_t src_i = (static_cast<std::size_t>(oy + y) * kW + (ox + x)) * 4u;
+            const std::size_t dst_i = (static_cast<std::size_t>(y) * pw + x) * 4u;
+            std::memcpy(&out[dst_i], &pixels[src_i], 4u);
+          }
+        }
+        return out;
+      };
 
-    // Canvas::image(gif1) center must match gif1 decoded frame 0 AND explicit drawTexture patch.
-    const auto gif1_decoded = gif1.currentFrame().rgba;
-    const std::size_t center_off = (12u * 24u + 12u) * 4u;
-    const RgbaPixel gif1_px = samplePixel(pixels, kW, 40, 48);
-    EXPECT_EQ(gif1_px.r, gif1_decoded[center_off + 0u]);
-    EXPECT_EQ(gif1_px.g, gif1_decoded[center_off + 1u]);
-    EXPECT_EQ(gif1_px.b, gif1_decoded[center_off + 2u]);
+      // Regular sprite must come from the global magenta SpriteAtlas.
+      const RgbaPixel sprite_px = samplePixel(pixels, kW, 160, 48);
+      EXPECT_EQ(sprite_px.r, 255u);
+      EXPECT_EQ(sprite_px.g, 0u);
+      EXPECT_EQ(sprite_px.b, 255u);
 
-    const auto gif1_patch = extractPatch(28u, 36u, 24u, 24u);
-    const auto ref_patch = extractPatch(208u, 36u, 24u, 24u);
-    const auto diff_gif1 =
-        tv::compareAndSaveOnMismatch("C04_Gif1_vs_DrawTexture", ref_patch, gif1_patch, 24u, 24u,
-                                     tv::ToleranceRule::alphaEdge(), {}, "vulkan");
-    EXPECT_TRUE(diff_gif1.passed) << diff_gif1.failure_summary;
+      // Explicit drawTexture reference must show gif1 frame 0 (red center).
+      const RgbaPixel explicit_ref = samplePixel(pixels, kW, 220, 48);
+      EXPECT_EQ(explicit_ref.r, 255u);
+      EXPECT_EQ(explicit_ref.g, 0u);
+      EXPECT_EQ(explicit_ref.b, 0u);
 
-    // Canvas::roundedImage(gif2) center must match gif2 decoded frame 1 (green), NOT magenta atlas.
-    const auto gif2_decoded = gif2.currentFrame().rgba;
-    const RgbaPixel gif2_px = samplePixel(pixels, kW, 100, 48);
-    EXPECT_EQ(gif2_px.r, gif2_decoded[center_off + 0u]);
-    EXPECT_EQ(gif2_px.g, gif2_decoded[center_off + 1u]);
-    EXPECT_EQ(gif2_px.b, gif2_decoded[center_off + 2u]);
+      // Canvas::image(gif1) center must match gif1 decoded frame 0 AND explicit drawTexture patch.
+      const auto gif1_decoded = gif1.currentFrame().rgba;
+      const std::size_t center_off = (12u * 24u + 12u) * 4u;
+      const RgbaPixel gif1_px = samplePixel(pixels, kW, 40, 48);
+      EXPECT_EQ(gif1_px.r, gif1_decoded[center_off + 0u]);
+      EXPECT_EQ(gif1_px.g, gif1_decoded[center_off + 1u]);
+      EXPECT_EQ(gif1_px.b, gif1_decoded[center_off + 2u]);
 
-    // Advance gif1 to frame 2 (blue) and verify updated GPU texture selection.
-    gif1.update(gif1.currentFrame().delay_ms);
-    gif1.update(gif1.currentFrame().delay_ms);
-    ASSERT_TRUE(gif1.syncGpuTexture());
-    const auto pixels_f2 = renderScene();
-    ASSERT_EQ(pixels_f2.size(), static_cast<std::size_t>(kW) * kH * 4u);
-    const auto gif1_f2_decoded = gif1.currentFrame().rgba;
-    const RgbaPixel gif1_f2_px = samplePixel(pixels_f2, kW, 40, 48);
-    EXPECT_EQ(gif1_f2_px.r, gif1_f2_decoded[center_off + 0u]);
-    EXPECT_EQ(gif1_f2_px.g, gif1_f2_decoded[center_off + 1u]);
-    EXPECT_EQ(gif1_f2_px.b, gif1_f2_decoded[center_off + 2u]);
+      const auto gif1_patch = extractPatch(28u, 36u, 24u, 24u);
+      const auto ref_patch = extractPatch(208u, 36u, 24u, 24u);
+      const auto diff_gif1 = tv::compareAndSaveOnMismatch("C04_Gif1_vs_DrawTexture", ref_patch, gif1_patch, 24u, 24u,
+                                                          tv::ToleranceRule::alphaEdge(), {}, "vulkan");
+      EXPECT_TRUE(diff_gif1.passed) << diff_gif1.failure_summary;
 
-    canvas.spriteAtlas(nullptr);
-    canvas.shutdown();
-    out_layer.shutdown();
-    atlas.shutdown();
-    gif2.clear();
-    gif1.clear();
+      // Canvas::roundedImage(gif2) center must match gif2 decoded frame 1 (green), NOT magenta atlas.
+      const auto gif2_decoded = gif2.currentFrame().rgba;
+      const RgbaPixel gif2_px = samplePixel(pixels, kW, 100, 48);
+      EXPECT_EQ(gif2_px.r, gif2_decoded[center_off + 0u]);
+      EXPECT_EQ(gif2_px.g, gif2_decoded[center_off + 1u]);
+      EXPECT_EQ(gif2_px.b, gif2_decoded[center_off + 2u]);
+
+      // Advance gif1 to frame 2 (blue) and verify updated GPU texture selection.
+      gif1.update(gif1.currentFrame().delay_ms);
+      gif1.update(gif1.currentFrame().delay_ms);
+      ASSERT_TRUE(gif1.syncGpuTexture());
+      const auto pixels_f2 = renderScene();
+      ASSERT_EQ(pixels_f2.size(), static_cast<std::size_t>(kW) * kH * 4u);
+      const auto gif1_f2_decoded = gif1.currentFrame().rgba;
+      const RgbaPixel gif1_f2_px = samplePixel(pixels_f2, kW, 40, 48);
+      EXPECT_EQ(gif1_f2_px.r, gif1_f2_decoded[center_off + 0u]);
+      EXPECT_EQ(gif1_f2_px.g, gif1_f2_decoded[center_off + 1u]);
+      EXPECT_EQ(gif1_f2_px.b, gif1_f2_decoded[center_off + 2u]);
+
+      canvas.spriteAtlas(nullptr);
+      canvas.shutdown();
+      out_layer.shutdown();
+      atlas.shutdown();
+      gif2.clear();
+      gif1.clear();
+    }
 #endif
   }
 
