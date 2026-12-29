@@ -5,6 +5,7 @@
 /// @ingroup reflet_graphics_rendering
 
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/resources/render_target.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
@@ -41,7 +42,12 @@ namespace reflet {
 
     /// @brief Sets the sharpening strength clamped to `[0.0f, 1.0f]`.
     void setSharpness(float s) noexcept {
-      sharpness_ = std::clamp(s, 0.0f, 1.0f);
+      const float clamped = std::clamp(s, 0.0f, 1.0f);
+      if (sharpness_ == clamped) {
+        return;
+      }
+      sharpness_ = clamped;
+      markDirty();
     }
     [[nodiscard]] float sharpness() const noexcept {
       return sharpness_;
@@ -62,6 +68,10 @@ namespace reflet {
     }
     [[nodiscard]] uint8_t viewCount() const noexcept override {
       return 1u;
+    }
+    /// @brief Returns the monotonic node revision for parameter change tracking (U09).
+    [[nodiscard]] uint64_t filterRevision() const noexcept {
+      return RenderNode::revision();
     }
     [[nodiscard]] const char* nodeName() const noexcept override {
       return "CasSharpen";
@@ -85,6 +95,7 @@ namespace reflet {
 
    private:
     RenderTarget target_{};
+    gpu::RenderPipeline<kit::vfx::shaders::CasSharpenParams, kit::vfx::shaders::CasSharpenSampler> pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};

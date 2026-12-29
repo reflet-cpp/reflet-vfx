@@ -5,6 +5,7 @@
 /// @ingroup reflet_graphics_rendering
 
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/resources/render_target.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
@@ -49,7 +50,11 @@ namespace reflet {
 
     /// @brief Sets the active tone-mapping operator.
     void setMode(ToneMapMode mode) noexcept {
+      if (mode_ == mode) {
+        return;
+      }
       mode_ = mode;
+      markDirty();
     }
     [[nodiscard]] ToneMapMode mode() const noexcept {
       return mode_;
@@ -57,7 +62,11 @@ namespace reflet {
 
     /// @brief Sets the exposure bias in EV stops (0.0 = neutral).
     void setExposureBias(float bias) noexcept {
+      if (exposure_bias_ == bias) {
+        return;
+      }
       exposure_bias_ = bias;
+      markDirty();
     }
     [[nodiscard]] float exposureBias() const noexcept {
       return exposure_bias_;
@@ -65,7 +74,11 @@ namespace reflet {
 
     /// @brief Enables or disables linear-to-sRGB gamma encoding in the output pass.
     void setGammaEncode(bool encode) noexcept {
+      if (gamma_encode_ == encode) {
+        return;
+      }
       gamma_encode_ = encode;
+      markDirty();
     }
     [[nodiscard]] bool gammaEncode() const noexcept {
       return gamma_encode_;
@@ -110,6 +123,7 @@ namespace reflet {
 
    private:
     RenderTarget target_{};
+    gpu::RenderPipeline<kit::vfx::shaders::ToneMapParams, kit::vfx::shaders::ToneMapSampler> pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};

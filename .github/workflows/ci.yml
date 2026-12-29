@@ -27,18 +27,18 @@ jobs:
 
       - name: Checkout Reflet, build Release, and run RefletMockBackendTests
         env:
-          GH_TOKEN: ${{ secrets.REFLET_REPO_TOKEN }}
+          GH_TOKEN: ${{ secrets.REFLET_GITHUB_TOKEN || secrets.REFLET_REPO_TOKEN }}
+          REFLET_GITHUB_TOKEN: ${{ secrets.REFLET_GITHUB_TOKEN || secrets.REFLET_REPO_TOKEN }}
         run: |
           if [ -z "${GH_TOKEN}" ]; then
-            echo "Note: REFLET_REPO_TOKEN is not set; skipping private ${REFLET_GIT_ORG}/reflet checkout."
-            echo "Set REFLET_REPO_TOKEN once ${REFLET_GIT_ORG}/reflet is accessible to enable full CI builds and tests."
+            echo "Note: REFLET_GITHUB_TOKEN is not set; skipping private ${REFLET_GIT_ORG}/reflet checkout."
             exit 0
           fi
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/fpak.git" fpak
           git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/fmts.git" fmts
           git clone --depth=1 --recurse-submodules "https://x-access-token:${GH_TOKEN}@github.com/${REFLET_GIT_ORG}/reflet.git" reflet
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev mesa-vulkan-drivers xvfb ninja-build
+          sudo apt-get install -y libx11-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev mesa-vulkan-drivers xvfb ninja-build libssl-dev libzstd-dev liblzma-dev pkg-config curl
           chmod +x reflet/CMake/reflet_tools/shaderc/linux/shaderc
           cmake -S reflet -B reflet/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \

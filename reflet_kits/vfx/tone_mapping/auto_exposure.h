@@ -6,6 +6,7 @@
 
 #include <reflet_base/base/compiler_features.h>
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/downsample.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/graph/temporal_pacer.h>
@@ -15,6 +16,8 @@
 
 #include <bgfx/bgfx.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace reflet {
@@ -49,15 +52,32 @@ namespace reflet {
 
     /// @brief Updates `config_` without reallocating targets.
     void setConfig(AutoExposureConfig config) noexcept {
+      if (config_.min_log_luminance == config.min_log_luminance &&
+          config_.max_log_luminance == config.max_log_luminance && config_.key_value == config.key_value &&
+          config_.adaptation_speed == config.adaptation_speed) {
+        return;
+      }
       config_ = config;
+      markDirty();
     }
     [[nodiscard]] const AutoExposureConfig& config() const noexcept {
       return config_;
     }
 
+    /// @brief Resets temporal exposure history (call on cut, seek, or source discontinuity).
+    void resetHistory() noexcept {
+      has_history_ = false;
+      last_source_ = BGFX_INVALID_HANDLE;
+      pacer_.reset();
+    }
+
     /// @brief Sets the temporal amortization update interval in frames (1 = every frame).
     void setUpdateIntervalFrames(uint8_t frames) noexcept {
-      pacer_.setUpdateIntervalFrames(frames);
+      const uint8_t clamped = frames < 1u ? 1u : frames;
+      if (pacer_.updateIntervalFrames() == clamped) {
+        return;
+      }
+      pacer_.setUpdateIntervalFrames(clamped);
     }
     [[nodiscard]] TemporalPacer& temporalPacer() noexcept {
       return pacer_;
@@ -83,14 +103,31 @@ namespace reflet {
     }
 
     [[nodiscard]] bgfx::TextureHandle evaluate(RenderNodeContext& ctx) noexcept override {
-      const bgfx::TextureHandle out = process(ctx.next_view, ctx.input, ctx.dt_seconds);
-      if (bgfx::isValid(out) && !last_skipped_) {
-        ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + passCount());
+      last_views_consumed_ = 0u;
+      const bool dt_invalid = !std::isfinite(ctx.dt_seconds) || ctx.dt_seconds < 0.0f || ctx.dt_seconds > 1.0f;
+      if ((bgfx::isValid(last_source_) && ctx.input.idx != last_source_.idx) || dt_invalid) {
+        has_history_ = false;
+        pacer_.invalidate();
+      }
+      const float safe_dt = std::isfinite(ctx.dt_seconds) ? std::max(0.0f, ctx.dt_seconds) : 0.0f;
+      const bgfx::TextureHandle out = process(ctx.next_view, ctx.input, safe_dt);
+      if (bgfx::isValid(out)) {
+        last_source_ = ctx.input;
+        if (!last_skipped_) {
+          last_views_consumed_ = passCount();
+          ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + last_views_consumed_);
+        }
       }
       return out;
     }
     [[nodiscard]] uint8_t viewCount() const noexcept override {
       return passCount();
+    }
+    [[nodiscard]] uint8_t lastViewsConsumed() const noexcept override {
+      return last_views_consumed_;
+    }
+    [[nodiscard]] NodeExecutionPolicy executionPolicy() const noexcept override {
+      return NodeExecutionPolicy::HasHistory;
     }
     [[nodiscard]] const char* nodeName() const noexcept override {
       return "AutoExposure";
@@ -103,13 +140,19 @@ namespace reflet {
     RenderTarget lum_init_target_{};
     Downsampler downsampler_{};
     PingPongTarget exposure_ping_pong_{};
+    gpu::RenderPipeline<kit::vfx::shaders::LuminanceInitParams, kit::vfx::shaders::LuminanceInitSampler>
+        lum_init_pipeline_{};
+    gpu::RenderPipeline<kit::vfx::shaders::ExposureAdaptParams, kit::vfx::shaders::ExposureAdaptSampler>
+        exposure_adapt_pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};
     TemporalPacer pacer_{};
     AutoExposureConfig config_{};
+    bgfx::TextureHandle last_source_ = BGFX_INVALID_HANDLE;
     uint16_t source_width_{0};
     uint16_t source_height_{0};
+    uint8_t last_views_consumed_{0u};
     bool prepared_{false};
     bool has_history_{false};
     bool last_skipped_{false};

@@ -9,7 +9,9 @@ precision mediump float;
 SAMPLER2D(s_src_tex, 0);
 SAMPLER2D(s_exposure_tex, 1);
 
-uniform vec4 u_tonemap_params; // x = mode (0=KhronosPbrNeutral, 1=AgX, 2=ACES, 3=Reinhard), y = exposure_bias, z = use_auto_exposure (>0.5), w = gamma_encode (>0.5)
+uniform ToneMapParams {
+  vec4 tonemap_params; // x = mode (0=KhronosPbrNeutral, 1=AgX, 2=ACES, 3=Reinhard), y = exposure_bias, z = use_auto_exposure (>0.5), w = gamma_encode (>0.5)
+} u;
 
 vec3 khronosPbrNeutral(vec3 color) {
   float startCompression = 0.8 - 0.04;
@@ -72,14 +74,14 @@ void main() {
   vec4 src = texture2D(s_src_tex, v_uv.xy);
   vec3 color = max(src.rgb, vec3_splat(0.0));
 
-  if (u_tonemap_params.z > 0.5) {
+  if (u.tonemap_params.z > 0.5) {
     float exp_val = max(texture2D(s_exposure_tex, vec2_splat(0.5)).r * 8.0, 0.05);
     color *= exp_val;
   }
 
-  color *= u_tonemap_params.y;
+  color *= u.tonemap_params.y;
 
-  float mode = u_tonemap_params.x;
+  float mode = u.tonemap_params.x;
   if (mode < 0.5) {
     color = khronosPbrNeutral(color);
   } else if (mode < 1.5) {
@@ -90,7 +92,7 @@ void main() {
     color = reinhard(color);
   }
 
-  if (u_tonemap_params.w > 0.5) {
+  if (u.tonemap_params.w > 0.5) {
     color = pow(max(color, vec3_splat(0.0)), vec3_splat(1.0 / 2.2));
   }
 

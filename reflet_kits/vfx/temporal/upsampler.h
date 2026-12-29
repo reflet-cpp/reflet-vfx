@@ -6,6 +6,7 @@
 
 #include <reflet_base/base/compiler_features.h>
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/graph/temporal_pacer.h>
 #include <reflet_graphics/rendering/resources/render_target.h>
@@ -53,7 +54,14 @@ namespace reflet {
 
     /// @brief Sets the 3x3 tent filter radius multiplier (default `1.0f`).
     void setFilterRadius(float radius) noexcept {
-      filter_radius_ = radius > 0.0f ? radius : 1.0f;
+      const float normalized = radius > 0.0f ? radius : 1.0f;
+      if (filter_radius_ == normalized) {
+        return;
+      }
+      filter_radius_ = normalized;
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
     [[nodiscard]] float filterRadius() const noexcept {
       return filter_radius_;
@@ -61,7 +69,13 @@ namespace reflet {
 
     /// @brief Sets the blend weight applied to the upsampled contribution (default `1.0f`).
     void setBlendWeight(float weight) noexcept {
+      if (blend_weight_ == weight) {
+        return;
+      }
       blend_weight_ = weight;
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
     [[nodiscard]] float blendWeight() const noexcept {
       return blend_weight_;
@@ -69,7 +83,13 @@ namespace reflet {
 
     /// @brief Sets the upsample blend mode (default `UpsampleBlend::Replace`).
     void setBlendMode(UpsampleBlend mode) noexcept {
+      if (blend_mode_ == mode) {
+        return;
+      }
       blend_mode_ = mode;
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
     [[nodiscard]] UpsampleBlend blendMode() const noexcept {
       return blend_mode_;
@@ -77,7 +97,11 @@ namespace reflet {
 
     /// @brief Sets the temporal amortization update interval in frames (1 = every frame).
     void setUpdateIntervalFrames(uint8_t frames) noexcept {
-      pacer_.setUpdateIntervalFrames(frames);
+      const uint8_t clamped = frames < 1u ? 1u : frames;
+      if (pacer_.updateIntervalFrames() == clamped) {
+        return;
+      }
+      pacer_.setUpdateIntervalFrames(clamped);
       has_cached_output_ = false;
     }
     [[nodiscard]] TemporalPacer& temporalPacer() noexcept {
@@ -86,6 +110,7 @@ namespace reflet {
     void invalidateTemporalCache() noexcept {
       has_cached_output_ = false;
       pacer_.invalidate();
+      markDirty();
     }
 
     /// @brief Upsamples a single `source` texture `(src_w, src_h)` into `target_fb` (or internal `targets_[0]`),
@@ -126,8 +151,14 @@ namespace reflet {
 
     /// @brief Sets the input dimensions used when invoked polymorphically via `RenderNode::evaluate()`.
     void setInputSize(uint16_t src_w, uint16_t src_h) noexcept {
+      if (input_width_ == src_w && input_height_ == src_h) {
+        return;
+      }
       input_width_ = src_w;
       input_height_ = src_h;
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
 
     [[nodiscard]] bgfx::TextureHandle evaluate(RenderNodeContext& ctx) noexcept override {
@@ -136,12 +167,15 @@ namespace reflet {
       const bgfx::TextureHandle out =
           processSingle(ctx.next_view, ctx.input, sw, sh, ctx.aux_input, BGFX_INVALID_HANDLE, ctx.roi);
       if (bgfx::isValid(out)) {
-        ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + 1u);
+        ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + last_views_consumed_);
       }
       return out;
     }
     [[nodiscard]] uint8_t viewCount() const noexcept override {
       return 1u;
+    }
+    [[nodiscard]] uint8_t lastViewsConsumed() const noexcept override {
+      return last_views_consumed_;
     }
     [[nodiscard]] const char* nodeName() const noexcept override {
       return "Upsampler";
@@ -154,6 +188,7 @@ namespace reflet {
     std::array<RenderTarget, kMaxLevels> targets_{};
     std::array<uint16_t, kMaxLevels> widths_{};
     std::array<uint16_t, kMaxLevels> heights_{};
+    gpu::RenderPipeline<kit::vfx::shaders::UpsampleTentParams, kit::vfx::shaders::UpsampleTentSampler> pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};
@@ -166,7 +201,15 @@ namespace reflet {
     uint16_t output_height_{0};
     uint16_t input_width_{0};
     uint16_t input_height_{0};
+    bgfx::TextureHandle last_source_ = BGFX_INVALID_HANDLE;
+    std::array<bgfx::TextureHandle, kMaxLevels> last_details_{};
+    uint8_t last_detail_count_{0u};
+    uint16_t last_src_w_{0};
+    uint16_t last_src_h_{0};
+    float last_roi_[4]{};
+    bool last_has_roi_{false};
     uint8_t levels_{0};
+    uint8_t last_views_consumed_{0u};
     bool has_cached_output_{false};
   };
 

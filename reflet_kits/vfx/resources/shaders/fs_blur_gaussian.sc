@@ -6,7 +6,9 @@ $input v_uv
 precision mediump float;
 #endif
 
-uniform vec4 u_blur_offset; // xy = sample stride in source UV, z = quality tier (0=Fast, 1=Balanced, 2=Quality), w = inv_two_sigma_sq
+uniform BlurGaussianParams {
+  vec4 blur_offset; // xy = sample stride in source UV, z = quality tier (0=Fast, 1=Balanced, 2=Quality), w = inv_two_sigma_sq
+} u;
 SAMPLER2D(s_src_tex, 0);
 
 // Fast Padé/Remez rational approximation for exp(-z) on z >= 0 (zero exp() instructions).
@@ -18,8 +20,8 @@ float reflet_fast_exp_neg(float z) {
 
 void main() {
   vec2 uv = v_uv.xy;
-  vec2 stride = u_blur_offset.xy;
-  float tier = u_blur_offset.z;
+  vec2 stride = u.blur_offset.xy;
+  float tier = u.blur_offset.z;
 
   if (tier < 0.5) {
     // Fast tier: 5-tap Daniel Rakos linear-sampled Gaussian (covers 9 texels, dyadic-friendly weights).
@@ -46,7 +48,7 @@ void main() {
   }
 
   // Quality tier: 9-tap Daniel Rakos linear-sampled Gaussian (covers 17 texels) with fast rational exp(-z).
-  float inv_2s2 = (u_blur_offset.w > 0.0001) ? u_blur_offset.w : 0.055556; // default sigma = 3.0
+  float inv_2s2 = (u.blur_offset.w > 0.0001) ? u.blur_offset.w : 0.055556; // default sigma = 3.0
   float w1 = reflet_fast_exp_neg(1.0 * inv_2s2);
   float w2 = reflet_fast_exp_neg(4.0 * inv_2s2);
   float w3 = reflet_fast_exp_neg(9.0 * inv_2s2);

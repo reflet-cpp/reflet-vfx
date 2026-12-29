@@ -2,6 +2,7 @@
 
 #include <reflet_graphics/vector/shapes.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
+#include <reflet_shaders.h>
 
 #include <algorithm>
 #include <utility>
@@ -16,13 +17,14 @@ namespace reflet {
     if (this != &other) {
       shutdown();
       other.device_guard_.detach();
+      other.interp_pipeline_.destroy();
+      other.flow_pipeline_.destroy();
       output_target_ = std::move(other.output_target_);
       flow_target_ = std::move(other.flow_target_);
       key_targets_ = std::move(other.key_targets_);
       cache_lease_ = std::move(other.cache_lease_);
       device_generation_ = std::exchange(other.device_generation_, 0u);
       pacer_ = std::exchange(other.pacer_, nullptr);
-      blit_program_ = std::exchange(other.blit_program_, bgfx::ProgramHandle{bgfx::kInvalidHandle});
       prev_tex_ = std::exchange(other.prev_tex_, bgfx::TextureHandle{bgfx::kInvalidHandle});
       curr_tex_ = std::exchange(other.curr_tex_, bgfx::TextureHandle{bgfx::kInvalidHandle});
       last_flow_prev_ = std::exchange(other.last_flow_prev_, bgfx::TextureHandle{bgfx::kInvalidHandle});
@@ -37,13 +39,21 @@ namespace reflet {
       last_views_consumed_ = std::exchange(other.last_views_consumed_, 0);
       prepared_ = std::exchange(other.prepared_, false);
       if (prepared_) {
+        if (!kit::vfx::isNoopRenderer()) {
+          static_cast<void>(
+              interp_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::frame_interp));
+          if (mode_ != FrameGenMode::Blend) {
+            static_cast<void>(
+                flow_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::motion_flow));
+          }
+        }
         device_guard_.attach<&FrameInterpolator::shutdown>(this);
       }
     }
     return *this;
   }
 
-  bool FrameInterpolator::prepare(const ShaderCache& cache,
+  bool FrameInterpolator::prepare([[maybe_unused]] const ShaderCache& cache,
                                   uint16_t width,
                                   uint16_t height,
                                   FrameGenMode mode,
@@ -61,14 +71,14 @@ namespace reflet {
       return false;
     }
 
-    auto& vfx_cache = kit::vfx::VfxShaderCache::instance();
-    if (!bgfx::isValid(vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kFrameInterp>()) || !vfx_cache.ensureQuad()) {
-      return false;
-    }
-
     const bool needs_flow = (mode != FrameGenMode::Blend);
-    if (needs_flow && !bgfx::isValid(vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kMotionFlow>())) {
-      return false;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!interp_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::frame_interp)) {
+        return false;
+      }
+      if (needs_flow && !flow_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::motion_flow)) {
+        return false;
+      }
     }
 
     if (format_ != resolved_format) {
@@ -106,7 +116,6 @@ namespace reflet {
       key_write_index_ = 0;
     }
 
-    blit_program_ = cache.ensureProgram<ProgramId::kBlit>();
     cache_lease_.acquire();
     device_generation_ = DeviceResource::currentGeneration();
     device_guard_.attach<&FrameInterpolator::shutdown>(this);
@@ -123,14 +132,18 @@ namespace reflet {
   }
 
   void FrameInterpolator::setKeyFrames(bgfx::TextureHandle prev_tex, bgfx::TextureHandle curr_tex) noexcept {
+    if (prev_tex_.idx == prev_tex.idx && curr_tex_.idx == curr_tex.idx) {
+      return;
+    }
     prev_tex_ = prev_tex;
     curr_tex_ = curr_tex;
     last_flow_prev_ = BGFX_INVALID_HANDLE;
     last_flow_curr_ = BGFX_INVALID_HANDLE;
+    markDirty();
   }
 
   bool FrameInterpolator::pushKeyFrame(bgfx::ViewId copy_view, bgfx::TextureHandle source) noexcept {
-    if (!isPrepared() || !DeviceResource::canAllocate() || !bgfx::isValid(source) || !bgfx::isValid(blit_program_)) {
+    if (!isPrepared() || !DeviceResource::canAllocate() || !bgfx::isValid(source)) {
       return false;
     }
 
@@ -141,10 +154,20 @@ namespace reflet {
     }
 
     kit::vfx::FullscreenPass::setupView(copy_view, dst.handle(), width_, height_);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kBlitParams, 0.0f, 0.0f, 0.0f, 0.0f);
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kBlitTex, source);
-    if (!kit::vfx::FullscreenPass::submitProgram(copy_view, blit_program_)) {
-      return false;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!interp_pipeline_.isValid()) {
+        return false;
+      }
+      // Exact single-tap pass-through: use_motion = 0, alpha_t = 0 reads only s_prev_tex.
+      const kit::vfx::shaders::FrameInterpParams copy_params{
+          .interp_params = {0.0f, 0.0f, 0.0f, 0.0f},
+      };
+      interp_pipeline_.encode(copy_view)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_prev_tex, source, kit::vfx::kVfxSamplerFlags)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_curr_tex, source, kit::vfx::kVfxSamplerFlags)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_flow_tex, source, kit::vfx::kVfxSamplerFlags)
+          .params(copy_params)
+          .drawFullscreen();
     }
 
     const bgfx::TextureHandle new_tex = dst.texture();
@@ -194,15 +217,21 @@ namespace reflet {
     bgfx::ViewId view = first_view;
     if (need_flow) {
       kit::vfx::FullscreenPass::setupView(view, flow_target_.handle(), flow_target_.width(), flow_target_.height());
-      const float inv_w = 1.0f / static_cast<float>(width_);
-      const float inv_h = 1.0f / static_cast<float>(height_);
-      const float flow_eps = (mode_ == FrameGenMode::BlockMatch) ? -1.0f : kDefaultConfidenceEps;
-      kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kFlowParams, inv_w, inv_h, kDefaultMaxShiftUv,
-                                        flow_eps);
-      kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kPrevTex, prev_tex_);
-      kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kCurrTex, curr_tex_);
-      if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMotionFlow>(view)) {
-        return BGFX_INVALID_HANDLE;
+      if (!kit::vfx::isNoopRenderer()) {
+        if (!flow_pipeline_.isValid()) {
+          return BGFX_INVALID_HANDLE;
+        }
+        const float inv_w = 1.0f / static_cast<float>(width_);
+        const float inv_h = 1.0f / static_cast<float>(height_);
+        const float flow_eps = (mode_ == FrameGenMode::BlockMatch) ? -1.0f : kDefaultConfidenceEps;
+        const kit::vfx::shaders::MotionFlowParams flow_params{
+            .flow_params = {inv_w, inv_h, kDefaultMaxShiftUv, flow_eps},
+        };
+        flow_pipeline_.encode(view)
+            .texture(kit::vfx::shaders::MotionFlowSampler::s_prev_tex, prev_tex_, kit::vfx::kVfxSamplerFlags)
+            .texture(kit::vfx::shaders::MotionFlowSampler::s_curr_tex, curr_tex_, kit::vfx::kVfxSamplerFlags)
+            .params(flow_params)
+            .drawFullscreen();
       }
       last_flow_prev_ = prev_tex_;
       last_flow_curr_ = curr_tex_;
@@ -214,14 +243,21 @@ namespace reflet {
       return use_external_fb ? bgfx::getTexture(target_fb) : output_target_.texture();
     }
 
-    const float interp_mode = !use_motion ? 0.0f : (mode_ == FrameGenMode::Extrapolate ? 2.0f : 1.0f);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kInterpParams, t, interp_mode, kDefaultMaxShiftUv, 0.0f);
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kPrevTex, prev_tex_);
-    kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kCurrTex, curr_tex_);
-    kit::vfx::FullscreenPass::setTexture(2u, kit::vfx::VfxUniformId::kFlowTex,
-                                         use_motion ? flow_target_.texture() : prev_tex_);
-    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kFrameInterp>(view)) {
-      return BGFX_INVALID_HANDLE;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!interp_pipeline_.isValid()) {
+        return BGFX_INVALID_HANDLE;
+      }
+      const float interp_mode = !use_motion ? 0.0f : (mode_ == FrameGenMode::Extrapolate ? 2.0f : 1.0f);
+      const kit::vfx::shaders::FrameInterpParams interp_params{
+          .interp_params = {t, interp_mode, kDefaultMaxShiftUv, 0.0f},
+      };
+      interp_pipeline_.encode(view)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_prev_tex, prev_tex_, kit::vfx::kVfxSamplerFlags)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_curr_tex, curr_tex_, kit::vfx::kVfxSamplerFlags)
+          .texture(kit::vfx::shaders::FrameInterpSampler::s_flow_tex, use_motion ? flow_target_.texture() : prev_tex_,
+                   kit::vfx::kVfxSamplerFlags)
+          .params(interp_params)
+          .drawFullscreen();
     }
 
     last_views_consumed_ = static_cast<uint8_t>((view - first_view) + 1u);
@@ -245,8 +281,9 @@ namespace reflet {
 
   void FrameInterpolator::shutdown() noexcept {
     device_guard_.detach();
+    interp_pipeline_.destroy();
+    flow_pipeline_.destroy();
     releaseTargets();
-    blit_program_ = BGFX_INVALID_HANDLE;
     width_ = 0;
     height_ = 0;
     format_ = bgfx::TextureFormat::RGBA8;

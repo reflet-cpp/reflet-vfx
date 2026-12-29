@@ -6,6 +6,7 @@
 
 #include <reflet_graphics/color/color.h>
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/resources/render_target.h>
 #include <reflet_graphics/vector/shapes.h>
@@ -60,7 +61,17 @@ namespace reflet {
 
     /// @brief Updates glass material options without reallocating targets.
     void setOptions(const GlassOptions& options) noexcept {
+      if (options_.style == options.style && options_.refraction == options.refraction &&
+          options_.grain == options.grain && options_.dispersion == options.dispersion &&
+          options_.tint.r() == options.tint.r() && options_.tint.g() == options.tint.g() &&
+          options_.tint.b() == options.tint.b() && options_.tint.a() == options.tint.a() &&
+          options_.radii.top_left == options.radii.top_left && options_.radii.top_right == options.radii.top_right &&
+          options_.radii.bottom_right == options.radii.bottom_right &&
+          options_.radii.bottom_left == options.radii.bottom_left) {
+        return;
+      }
       options_ = options;
+      markDirty();
     }
     [[nodiscard]] const GlassOptions& options() const noexcept {
       return options_;
@@ -71,6 +82,19 @@ namespace reflet {
                                 bgfx::TextureHandle backdrop_tex,
                                 const Bounds& panel_bounds,
                                 bgfx::FrameBufferHandle target_fb = BGFX_INVALID_HANDLE) noexcept;
+
+    /// @brief Explicit caller-owned framebuffer overload for multi-panel reuse over one backdrop snapshot (U08).
+    bgfx::TextureHandle processToTarget(bgfx::ViewId view,
+                                        bgfx::TextureHandle backdrop_tex,
+                                        const Bounds& panel_bounds,
+                                        bgfx::FrameBufferHandle target_fb) noexcept {
+      return process(view, backdrop_tex, panel_bounds, target_fb);
+    }
+
+    /// @brief Returns the monotonic node revision so callers can track option changes (U08).
+    [[nodiscard]] uint64_t filterRevision() const noexcept {
+      return RenderNode::revision();
+    }
 
     [[nodiscard]] bgfx::TextureHandle evaluate(RenderNodeContext& ctx) noexcept override {
       const Bounds panel_bounds =
@@ -106,6 +130,7 @@ namespace reflet {
 
    private:
     RenderTarget target_{};
+    gpu::RenderPipeline<kit::vfx::shaders::MaterialGlassParams, kit::vfx::shaders::MaterialGlassSampler> pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};

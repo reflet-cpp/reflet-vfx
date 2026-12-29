@@ -6,6 +6,7 @@
 
 #include <reflet_base/base/compiler_features.h>
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/gpu/pipeline.h>
 #include <reflet_graphics/rendering/graph/render_node_base.h>
 #include <reflet_graphics/rendering/graph/temporal_pacer.h>
 #include <reflet_graphics/rendering/resources/render_target.h>
@@ -100,7 +101,11 @@ namespace reflet {
 
     /// @brief Binds an optional `TemporalPacer` for polymorphic `RenderNode::evaluate()`.
     void setPacer(TemporalPacer* pacer) noexcept {
+      if (pacer_ == pacer) {
+        return;
+      }
       pacer_ = pacer;
+      markDirty();
     }
 
     [[nodiscard]] bgfx::TextureHandle evaluate(RenderNodeContext& ctx) noexcept override {
@@ -119,6 +124,12 @@ namespace reflet {
     }
     [[nodiscard]] uint8_t viewCount() const noexcept override {
       return static_cast<uint8_t>(passCount() + (pacer_ ? 1u : 0u));
+    }
+    [[nodiscard]] uint8_t lastViewsConsumed() const noexcept override {
+      return last_views_consumed_;
+    }
+    [[nodiscard]] NodeExecutionPolicy executionPolicy() const noexcept override {
+      return NodeExecutionPolicy::HasHistory;
     }
     [[nodiscard]] const char* nodeName() const noexcept override {
       return "FrameInterpolator";
@@ -159,11 +170,12 @@ namespace reflet {
     RenderTarget output_target_{};
     RenderTarget flow_target_{};
     std::array<RenderTarget, 2> key_targets_{};
+    gpu::RenderPipeline<kit::vfx::shaders::FrameInterpParams, kit::vfx::shaders::FrameInterpSampler> interp_pipeline_{};
+    gpu::RenderPipeline<kit::vfx::shaders::MotionFlowParams, kit::vfx::shaders::MotionFlowSampler> flow_pipeline_{};
     DeviceResourceGuard device_guard_{};
     kit::vfx::VfxCacheLease cache_lease_{};
     uint64_t device_generation_{0u};
     TemporalPacer* pacer_{nullptr};
-    bgfx::ProgramHandle blit_program_ = BGFX_INVALID_HANDLE;
 
     bgfx::TextureHandle prev_tex_ = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle curr_tex_ = BGFX_INVALID_HANDLE;

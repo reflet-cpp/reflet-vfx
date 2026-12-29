@@ -1,9 +1,9 @@
 #include <reflet_kits/vfx/vfx_kit.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
 
-#include <reflet_graphics/rendering/base/graphics_events.h>
 #include <reflet_graphics/compositing/surface_filter.h>
 #include <reflet_graphics/rendering/base/device_resource.h>
+#include <reflet_graphics/rendering/base/graphics_events.h>
 #include <reflet_graphics/rendering/base/renderer.h>
 
 #include <algorithm>
@@ -13,7 +13,7 @@
 namespace reflet::kit::vfx {
 
   // ---------------------------------------------------------------------------
-  // VfxShaderCache
+  // VfxShaderCache (fallback-white texture only)
   // ---------------------------------------------------------------------------
 
   namespace {
@@ -24,12 +24,6 @@ namespace reflet::kit::vfx {
     }
 
   }  // namespace
-
-  VfxShaderCache::VfxShaderCache() noexcept {
-    programs_.fill(BGFX_INVALID_HANDLE);
-    compute_programs_.fill(BGFX_INVALID_HANDLE);
-    uniforms_.fill(BGFX_INVALID_HANDLE);
-  }
 
   VfxShaderCache::~VfxShaderCache() noexcept {
     // Never call bgfx::destroy() during static exit teardown; bgfx may already be shut down.
@@ -72,223 +66,11 @@ namespace reflet::kit::vfx {
       shutdown(false);
     }
     if (!initialized_) {
-      programs_.fill(BGFX_INVALID_HANDLE);
-      compute_programs_.fill(BGFX_INVALID_HANDLE);
-      uniforms_.fill(BGFX_INVALID_HANDLE);
-      quad_vb_ = BGFX_INVALID_HANDLE;
-      quad_ib_ = BGFX_INVALID_HANDLE;
       fallback_white_ = BGFX_INVALID_HANDLE;
       device_generation_ = cur;
       initialized_ = true;
       device_guard_.attach<&VfxShaderCache::onDeviceShutdown>(this);
     }
-  }
-
-  bgfx::ProgramHandle VfxShaderCache::createProgramFromEmbedded(std::size_t idx,
-                                                                const EmbeddedFile& vs_file,
-                                                                const EmbeddedFile& fs_file) noexcept {
-    if (idx >= kProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    syncDeviceGeneration();
-    if (bgfx::isValid(programs_[idx])) {
-      return programs_[idx];
-    }
-    if (vs_file.data == nullptr || vs_file.size <= 0 || fs_file.data == nullptr || fs_file.size <= 0) {
-      return BGFX_INVALID_HANDLE;
-    }
-    const bgfx::ShaderHandle vsh = bgfx::createShader(bgfx::makeRef(vs_file.data, static_cast<uint32_t>(vs_file.size)));
-    const bgfx::ShaderHandle fsh = bgfx::createShader(bgfx::makeRef(fs_file.data, static_cast<uint32_t>(fs_file.size)));
-    if (!bgfx::isValid(vsh) || !bgfx::isValid(fsh)) {
-      if (bgfx::isValid(vsh)) {
-        bgfx::destroy(vsh);
-      }
-      if (bgfx::isValid(fsh)) {
-        bgfx::destroy(fsh);
-      }
-      return BGFX_INVALID_HANDLE;
-    }
-    programs_[idx] = bgfx::createProgram(vsh, fsh, true);
-    return programs_[idx];
-  }
-
-  bgfx::ProgramHandle VfxShaderCache::createComputeProgramFromEmbedded(std::size_t idx,
-                                                                       const EmbeddedFile& cs_file) noexcept {
-    if (idx >= kComputeProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    syncDeviceGeneration();
-    if (bgfx::isValid(compute_programs_[idx])) {
-      return compute_programs_[idx];
-    }
-    if (cs_file.data == nullptr || cs_file.size <= 0) {
-      return BGFX_INVALID_HANDLE;
-    }
-    const bgfx::ShaderHandle cs = bgfx::createShader(bgfx::makeRef(cs_file.data, static_cast<uint32_t>(cs_file.size)));
-    if (!bgfx::isValid(cs)) {
-      return BGFX_INVALID_HANDLE;
-    }
-    compute_programs_[idx] = bgfx::createProgram(cs, true);
-    return compute_programs_[idx];
-  }
-
-  bgfx::ProgramHandle VfxShaderCache::ensureProgram(VfxProgramId id) noexcept {
-    const auto idx = static_cast<std::size_t>(id);
-    if (idx >= kProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    syncDeviceGeneration();
-    if (bgfx::isValid(programs_[idx])) {
-      return programs_[idx];
-    }
-#if REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP
-    const std::string_view fs_name = vfxFragmentShaderName(id);
-    if (fs_name.empty()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    auto findEmbedded = [](std::string_view base, std::string_view suffix) noexcept -> EmbeddedFile {
-      char key[96]{};
-      if (suffix.empty() || base.size() + suffix.size() >= sizeof(key)) {
-        return {};
-      }
-      std::size_t pos = 0;
-      for (const char ch : base) {
-        key[pos++] = ch;
-      }
-      for (const char ch : suffix) {
-        key[pos++] = ch;
-      }
-      key[pos] = '\0';
-      return reflet::kit::vfx_shaders::getFileByName(std::string_view(key, pos));
-    };
-    EmbeddedFile vs_file{};
-    EmbeddedFile fs_file{};
-    for (const std::string_view suffix : backendShaderSuffixes()) {
-      char suf[24]{};
-      if (suffix.empty() || suffix.size() >= sizeof(suf)) {
-        continue;
-      }
-      for (std::size_t i = 0; i < suffix.size(); ++i) {
-        suf[i] = suffix[i];
-      }
-      const EmbeddedFile v = detail::vfxSharedQuadVs(suf);
-      const EmbeddedFile f = findEmbedded(fs_name, suffix);
-      if (v.data != nullptr && v.size > 0 && f.data != nullptr && f.size > 0) {
-        vs_file = v;
-        fs_file = f;
-        break;
-      }
-    }
-    return createProgramFromEmbedded(idx, vs_file, fs_file);
-#else
-    return BGFX_INVALID_HANDLE;
-#endif
-  }
-
-  bgfx::ProgramHandle VfxShaderCache::ensureComputeProgram(VfxComputeProgramId id) noexcept {
-    const auto idx = static_cast<std::size_t>(id);
-    if (idx >= kComputeProgramCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    syncDeviceGeneration();
-    if (bgfx::isValid(compute_programs_[idx])) {
-      return compute_programs_[idx];
-    }
-#if REFLET_ENABLE_DYNAMIC_SHADER_LOOKUP
-    const std::string_view cs_name = vfxComputeShaderName(id);
-    if (cs_name.empty()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    const auto suffixes = backendShaderSuffixes();
-    EmbeddedFile cs_file{};
-    for (const std::string_view suffix : suffixes) {
-      char key[96]{};
-      if (cs_name.size() + suffix.size() >= sizeof(key)) {
-        continue;
-      }
-      std::size_t pos = 0;
-      for (const char ch : cs_name) {
-        key[pos++] = ch;
-      }
-      for (const char ch : suffix) {
-        key[pos++] = ch;
-      }
-      key[pos] = '\0';
-      const EmbeddedFile f = reflet::kit::vfx_shaders::getFileByName(std::string_view(key, pos));
-      if (f.data != nullptr && f.size > 0) {
-        cs_file = f;
-        break;
-      }
-    }
-    return createComputeProgramFromEmbedded(idx, cs_file);
-#else
-    return BGFX_INVALID_HANDLE;
-#endif
-  }
-
-  bgfx::UniformHandle VfxShaderCache::ensureUniform(VfxUniformId id) noexcept {
-    const auto idx = static_cast<std::size_t>(id);
-    if (idx >= kUniformCount || !DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return BGFX_INVALID_HANDLE;
-    }
-    syncDeviceGeneration();
-    if (!bgfx::isValid(uniforms_[idx])) {
-      const VfxUniformDesc desc = vfxUniformDesc(id);
-      if (desc.name == nullptr || desc.count == 0u) {
-        return BGFX_INVALID_HANDLE;
-      }
-      uniforms_[idx] = bgfx::createUniform(desc.name, desc.type, desc.count);
-    }
-    return uniforms_[idx];
-  }
-
-  bool VfxShaderCache::ensureQuad() noexcept {
-    if (!DeviceResource::canAllocate() || vfxCacheDestroyedFlag()) {
-      return false;
-    }
-    const bgfx::Caps* caps = bgfx::getCaps();
-    if (caps == nullptr) {
-      return false;
-    }
-    syncDeviceGeneration();
-    if (!bgfx::isValid(quad_vb_) || !bgfx::isValid(quad_ib_) || origin_bottom_left_ != caps->originBottomLeft) {
-      if (bgfx::isValid(quad_vb_)) {
-        bgfx::destroy(quad_vb_);
-        quad_vb_ = BGFX_INVALID_HANDLE;
-      }
-      if (bgfx::isValid(quad_ib_)) {
-        bgfx::destroy(quad_ib_);
-        quad_ib_ = BGFX_INVALID_HANDLE;
-      }
-      const auto& vertices =
-          caps->originBottomLeft ? FullscreenQuad::kVerticesBottomLeft : FullscreenQuad::kVerticesTopLeft;
-      quad_vb_ =
-          bgfx::createVertexBuffer(bgfx::makeRef(vertices.data(), sizeof(vertices)), FullscreenQuad::posTexLayout());
-      quad_ib_ =
-          bgfx::createIndexBuffer(bgfx::makeRef(FullscreenQuad::kIndices.data(), sizeof(FullscreenQuad::kIndices)));
-      if (!bgfx::isValid(quad_vb_) || !bgfx::isValid(quad_ib_)) {
-        if (bgfx::isValid(quad_vb_)) {
-          bgfx::destroy(quad_vb_);
-          quad_vb_ = BGFX_INVALID_HANDLE;
-        }
-        if (bgfx::isValid(quad_ib_)) {
-          bgfx::destroy(quad_ib_);
-          quad_ib_ = BGFX_INVALID_HANDLE;
-        }
-        return false;
-      }
-      origin_bottom_left_ = caps->originBottomLeft;
-    }
-    return true;
-  }
-
-  bool VfxShaderCache::bindQuad() noexcept {
-    if (!ensureQuad()) {
-      return false;
-    }
-    bgfx::setVertexBuffer(0, quad_vb_);
-    bgfx::setIndexBuffer(quad_ib_);
-    return true;
   }
 
   bgfx::TextureHandle VfxShaderCache::ensureFallbackWhiteTexture() noexcept {
@@ -307,45 +89,16 @@ namespace reflet::kit::vfx {
   void VfxShaderCache::shutdown(bool destroy_gpu) noexcept {
     device_guard_.detach();
     const bool can_destroy = destroy_gpu && initialized_ && DeviceResource::isCurrent(device_generation_);
-    if (can_destroy) {
-      if (bgfx::isValid(fallback_white_)) {
-        bgfx::destroy(fallback_white_);
-      }
-      if (bgfx::isValid(quad_vb_)) {
-        bgfx::destroy(quad_vb_);
-      }
-      if (bgfx::isValid(quad_ib_)) {
-        bgfx::destroy(quad_ib_);
-      }
-      for (bgfx::UniformHandle& u : uniforms_) {
-        if (bgfx::isValid(u)) {
-          bgfx::destroy(u);
-        }
-      }
-      for (bgfx::ProgramHandle& p : programs_) {
-        if (bgfx::isValid(p)) {
-          bgfx::destroy(p);
-        }
-      }
-      for (bgfx::ProgramHandle& cp : compute_programs_) {
-        if (bgfx::isValid(cp)) {
-          bgfx::destroy(cp);
-        }
-      }
+    if (can_destroy && bgfx::isValid(fallback_white_)) {
+      bgfx::destroy(fallback_white_);
     }
     fallback_white_ = BGFX_INVALID_HANDLE;
-    quad_vb_ = BGFX_INVALID_HANDLE;
-    quad_ib_ = BGFX_INVALID_HANDLE;
-    uniforms_.fill(BGFX_INVALID_HANDLE);
-    programs_.fill(BGFX_INVALID_HANDLE);
-    compute_programs_.fill(BGFX_INVALID_HANDLE);
     device_generation_ = 0u;
-    origin_bottom_left_ = false;
     initialized_ = false;
   }
 
   // ---------------------------------------------------------------------------
-  // Shared VFX geometry / format / FullscreenPass helpers
+  // Shared VFX geometry / format / FullscreenPass view helpers
   // ---------------------------------------------------------------------------
 
   bgfx::TextureFormat::Enum resolveVfxTargetFormat(bgfx::TextureFormat::Enum requested,
@@ -435,48 +188,6 @@ namespace reflet::kit::vfx {
     return true;
   }
 
-  void FullscreenPass::setVec4(VfxUniformId id, float x, float y, float z, float w) noexcept {
-    const bgfx::UniformHandle u = VfxShaderCache::instance().ensureUniform(id);
-    if (bgfx::isValid(u)) {
-      const float vec[4] = {x, y, z, w};
-      bgfx::setUniform(u, vec, 1u);
-    }
-  }
-
-  void FullscreenPass::setVec4Array(VfxUniformId id, const void* data, uint16_t count) noexcept {
-    const bgfx::UniformHandle u = VfxShaderCache::instance().ensureUniform(id);
-    if (bgfx::isValid(u) && data != nullptr && count > 0u) {
-      bgfx::setUniform(u, data, count);
-    }
-  }
-
-  void FullscreenPass::setTexture(uint8_t stage,
-                                  VfxUniformId sampler_id,
-                                  bgfx::TextureHandle tex,
-                                  uint32_t flags) noexcept {
-    const bgfx::UniformHandle s = VfxShaderCache::instance().ensureUniform(sampler_id);
-    if (bgfx::isValid(s) && bgfx::isValid(tex)) {
-      bgfx::setTexture(stage, s, tex, flags);
-    }
-  }
-
-  bool FullscreenPass::submit(bgfx::ViewId view, VfxProgramId program_id, uint64_t state) noexcept {
-    const bgfx::ProgramHandle prog = VfxShaderCache::instance().ensureProgram(program_id);
-    return submitProgram(view, prog, state);
-  }
-
-  bool FullscreenPass::submitProgram(bgfx::ViewId view, bgfx::ProgramHandle program, uint64_t state) noexcept {
-    if (!bgfx::isValid(program)) {
-      return false;
-    }
-    if (!VfxShaderCache::instance().bindQuad()) {
-      return false;
-    }
-    bgfx::setState(state);
-    bgfx::submit(view, program);
-    return true;
-  }
-
   // ---------------------------------------------------------------------------
   // Backdrop filter hook registration
   // ---------------------------------------------------------------------------
@@ -487,15 +198,21 @@ namespace reflet::kit::vfx {
       ScopedObserver<events::BackdropFilter> backdrop_observer{};
       DeviceResourceGuard device_guard{};
       Blur backdrop_blur{};
+      ProgressiveBlur progressive_blur{};
       uint64_t device_gen{0u};
       uint16_t blur_w{0u};
       uint16_t blur_h{0u};
       bool registered{false};
+      bool explicitly_unregistered{false};
 
       void onShutdown() noexcept {
         backdrop_blur.setTransientPool(nullptr);
         if (backdrop_blur.isInitialized()) {
           backdrop_blur.shutdown();
+        }
+        progressive_blur.setTransientPool(nullptr);
+        if (progressive_blur.isInitialized()) {
+          progressive_blur.shutdown();
         }
         device_gen = 0u;
         blur_w = 0u;
@@ -514,65 +231,91 @@ namespace reflet::kit::vfx {
         return;
       }
 
-      if (req.max_views == 0u || !bgfx::isValid(req.source) || req.width == 0u || req.height == 0u ||
-          req.shader_cache == nullptr) {
+      const float req_radius = std::isfinite(req.params.p[0]) ? std::max(0.0f, req.params.p[0]) : 0.0f;
+      const bool has_spatial = (req.params.user_data != nullptr && req.params.p[2] > 0.5f);
+      const auto* spatial = has_spatial ? static_cast<const BackdropSpatialSpec*>(req.params.user_data) : nullptr;
+      const bool is_spatial_progressive =
+          has_spatial && spatial->enabled && !spatial->uniform_mode && spatial->stop_count > 0u;
+
+      // Hard boundary: zero-radius requests belong to ordinary alpha/tint composition, not VFX blur.
+      if (is_spatial_progressive) {
+        const float stop_max = spatial->maxIntensity();
+        const float effective_radius = std::isfinite(stop_max) ? std::max(req_radius, stop_max) : 0.0f;
+        if (!std::isfinite(stop_max) || stop_max <= ProgressiveBlur::kMinEffectiveRadiusPx ||
+            effective_radius <= ProgressiveBlur::kMinEffectiveRadiusPx) {
+          return;
+        }
+      } else if (req_radius <= ProgressiveBlur::kMinEffectiveRadiusPx) {
         return;
       }
 
       VfxHookState& state = hookState();
       const uint64_t gen = DeviceResource::currentGeneration();
-      if (state.backdrop_blur.isInitialized() && !DeviceResource::isCurrent(state.device_gen)) {
+      if ((state.backdrop_blur.isInitialized() || state.progressive_blur.isInitialized()) &&
+          !DeviceResource::isCurrent(state.device_gen)) {
         state.onShutdown();
       }
 
-      const uint16_t eff_src_w = (req.source_width > 0u) ? req.source_width : req.width;
-      const uint16_t eff_src_h = (req.source_height > 0u) ? req.source_height : req.height;
+      if (is_spatial_progressive) {
+        ProgressiveBlurOptions popts{};
+        popts.type = BlurType::DualKawase;
+        popts.quality = BlurQuality::Balanced;
+        popts.format = BlurFormat::Rgba8;
+        popts.precision = BlurPrecision::Full;
+        popts.max_radius = std::max(req_radius, spatial->maxIntensity());
+        popts.opaque_backdrop = req.opaque_dest;
+        popts.config = *spatial;
+        popts.config.enabled = true;
+        popts.config.uniform_mode = false;
+
+        state.progressive_blur.setTransientPool(req.target_pool);
+        if (!state.progressive_blur.canReusePrepared(req.width, req.height, *req.shader_cache, popts, false)) {
+          if (!state.progressive_blur.prepare(req.width, req.height, *req.shader_cache, popts, false)) {
+            state.progressive_blur.setTransientPool(nullptr);
+            return;
+          }
+        }
+        state.device_gen = gen;
+        state.blur_w = req.width;
+        state.blur_h = req.height;
+
+        state.progressive_blur.applyPreparedBackdrop(req, popts);
+        state.progressive_blur.setTransientPool(nullptr);
+        return;
+      }
 
       BlurOptions opts{};
       opts.type = BlurType::DualKawase;
       opts.quality = BlurQuality::Balanced;
       opts.format = BlurFormat::Rgba8;
       opts.precision = BlurPrecision::Full;
-      opts.radius = std::max(0.0f, req.params.p[0]);
-      opts.opaque_backdrop = true;
-      if (req.params.user_data != nullptr && req.params.p[2] > 0.5f) {
-        opts.progressive = *static_cast<const BlurProgressiveConfig*>(req.params.user_data);
+      opts.radius = req_radius;
+      opts.opaque_backdrop = req.opaque_dest;
+      if (has_spatial) {
+        opts.progressive = *spatial;
       }
+      opts.progressive.uniform_mode = true;
 
       state.backdrop_blur.setTransientPool(req.target_pool);
-      if (!state.backdrop_blur.prepare(req.width, req.height, *req.shader_cache, opts, false)) {
-        state.backdrop_blur.setTransientPool(nullptr);
-        return;
+      if (!state.backdrop_blur.canReusePrepared(req.width, req.height, *req.shader_cache, opts, false)) {
+        if (!state.backdrop_blur.prepare(req.width, req.height, *req.shader_cache, opts, false)) {
+          state.backdrop_blur.setTransientPool(nullptr);
+          return;
+        }
       }
       state.device_gen = gen;
       state.blur_w = req.width;
       state.blur_h = req.height;
 
-      const bool cache_hit =
-          state.backdrop_blur.willHitPyramidCache(req.source, eff_src_w, eff_src_h, req.params, req.roi);
-      const uint8_t required_views = cache_hit ? uint8_t{1u} : state.backdrop_blur.effectPassCount();
-      if (req.max_views < required_views) {
-        state.backdrop_blur.setTransientPool(nullptr);
-        return;
-      }
-
-      const bool ok =
-          state.backdrop_blur.applyToTarget(req.view_id, req.source, req.width, req.height, eff_src_w, eff_src_h,
-                                            req.target_fb, req.roi, req.params, *req.shader_cache);
+      state.backdrop_blur.applyPreparedBackdrop(req, opts);
       state.backdrop_blur.setTransientPool(nullptr);
-      if (ok) {
-        const uint8_t consumed = state.backdrop_blur.lastViewsConsumed();
-        if (consumed > 0u) {
-          req.views_consumed = consumed;
-          req.handled = true;
-        }
-      }
     }
 
   }  // namespace
 
   void registerVfxKit() noexcept {
     VfxHookState& state = hookState();
+    state.explicitly_unregistered = false;
     if (!state.registered) {
       state.device_guard.attach<&VfxHookState::onShutdown>(&state);
       state.backdrop_observer.bind<&onBackdropFilter>();
@@ -580,19 +323,56 @@ namespace reflet::kit::vfx {
     }
   }
 
+  void ensureVfxKitAutoRegistered() noexcept {
+    VfxHookState& state = hookState();
+    if (!state.registered && !state.explicitly_unregistered) {
+      registerVfxKit();
+    }
+  }
+
   void unregisterVfxKit() noexcept {
     VfxHookState& state = hookState();
     state.backdrop_observer.detach();
     state.device_guard.detach();
+    // The hook's Blur releases its own cache lease. Other VFX nodes can outlive this hook.
     state.onShutdown();
-    if (!VfxShaderCache::isDestroyed()) {
-      VfxShaderCache::instance().shutdown(Renderer::isDeviceActive());
-    }
     state.registered = false;
+    state.explicitly_unregistered = true;
   }
 
   bool isVfxKitRegistered() noexcept {
     return hookState().registered;
   }
 
+  namespace {
+
+    void dispatchBackdropStatic(BackdropFilterRequest& request) noexcept {
+      onBackdropFilter(request);
+    }
+
+    void shutdownHookStatic() noexcept {
+      hookState().onShutdown();
+      VfxShaderCache::instance().shutdown(true);
+    }
+
+  }  // namespace
+
 }  // namespace reflet::kit::vfx
+
+namespace reflet::kit {
+
+  void VfxKit::onEvent(events::BackdropFilter, BackdropFilterRequest& request) noexcept {
+    vfx::dispatchBackdropStatic(request);
+  }
+
+  void VfxKit::onEvent(events::DeviceShutdown) noexcept {
+    vfx::shutdownHookStatic();
+  }
+
+  bool VfxKit::onIntercept(events::BackdropFilter, BackdropFilterRequest& request) noexcept {
+    const bool was_handled = request.handled;
+    vfx::dispatchBackdropStatic(request);
+    return !was_handled && request.handled;
+  }
+
+}  // namespace reflet::kit

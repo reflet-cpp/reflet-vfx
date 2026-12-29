@@ -13,6 +13,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <array>
 #include <cstdint>
 
 namespace reflet {
@@ -46,7 +47,14 @@ namespace reflet {
 
     /// @brief Sets the bloom luminance threshold.
     void setThreshold(float threshold) noexcept {
+      if (threshold_ == threshold) {
+        return;
+      }
       threshold_ = threshold;
+      downsampler_.setKarisThreshold(threshold_);
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
     [[nodiscard]] float threshold() const noexcept {
       return threshold_;
@@ -54,8 +62,14 @@ namespace reflet {
 
     /// @brief Sets the bloom reconstruction intensity (forwarded to `Upsampler::setBlendWeight()`).
     void setIntensity(float intensity) noexcept {
+      if (intensity_ == intensity) {
+        return;
+      }
       intensity_ = intensity;
       upsampler_.setBlendWeight(intensity_);
+      has_cached_output_ = false;
+      pacer_.invalidate();
+      markDirty();
     }
     [[nodiscard]] float intensity() const noexcept {
       return intensity_;
@@ -63,7 +77,11 @@ namespace reflet {
 
     /// @brief Sets the temporal amortization update interval in frames (1 = every frame).
     void setUpdateIntervalFrames(uint8_t frames) noexcept {
-      pacer_.setUpdateIntervalFrames(frames);
+      const uint8_t clamped = frames < 1u ? 1u : frames;
+      if (pacer_.updateIntervalFrames() == clamped) {
+        return;
+      }
+      pacer_.setUpdateIntervalFrames(clamped);
       has_cached_output_ = false;
     }
     [[nodiscard]] TemporalPacer& temporalPacer() noexcept {
@@ -73,6 +91,24 @@ namespace reflet {
     void invalidateTemporalCache() noexcept {
       has_cached_output_ = false;
       pacer_.invalidate();
+      markDirty();
+    }
+
+    /// @brief Borrows an external pre-downsampled mip chain (0..level_count-1) matching the current source (U09).
+    /// Caller owns the textures and must keep them alive for GPU execution.
+    bool setExternalMipChain(const bgfx::TextureHandle* level_textures,
+                             uint8_t level_count,
+                             bgfx::TextureHandle coarsest,
+                             uint16_t coarsest_w,
+                             uint16_t coarsest_h,
+                             bgfx::TextureHandle source_hint = BGFX_INVALID_HANDLE) noexcept;
+
+    /// @brief Clears any borrowed external mip chain so `Bloom` resumes using its owned `Downsampler`.
+    void clearExternalMipChain() noexcept;
+
+    /// @brief Returns true when `Bloom` is borrowing an external mip chain.
+    [[nodiscard]] bool hasExternalMipChain() const noexcept {
+      return has_external_mips_;
     }
 
     /// @brief Executes downsample -> additive tent-upsample bloom on `source`.
@@ -83,12 +119,19 @@ namespace reflet {
     [[nodiscard]] bgfx::TextureHandle evaluate(RenderNodeContext& ctx) noexcept override {
       const bgfx::TextureHandle out = process(ctx.next_view, ctx.input, ctx.roi);
       if (bgfx::isValid(out)) {
-        ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + viewCount());
+        ctx.next_view = static_cast<bgfx::ViewId>(ctx.next_view + last_views_consumed_);
       }
       return out;
     }
     [[nodiscard]] uint8_t viewCount() const noexcept override {
-      return isPrepared() ? static_cast<uint8_t>(downsampler_.levels() + upsampler_.levels()) : 0u;
+      if (!isPrepared()) {
+        return 0u;
+      }
+      return has_external_mips_ ? upsampler_.levels()
+                                : static_cast<uint8_t>(downsampler_.levels() + upsampler_.levels());
+    }
+    [[nodiscard]] uint8_t lastViewsConsumed() const noexcept override {
+      return last_views_consumed_;
     }
     [[nodiscard]] const char* nodeName() const noexcept override {
       return "Bloom";
@@ -127,6 +170,14 @@ namespace reflet {
     uint16_t width_{0};
     uint16_t height_{0};
     uint8_t mip_levels_{0};
+    uint8_t last_views_consumed_{0u};
+    std::array<bgfx::TextureHandle, kMaxMipLevels> external_detail_levels_{};
+    bgfx::TextureHandle external_coarsest_ = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle external_source_hint_ = BGFX_INVALID_HANDLE;
+    uint16_t external_coarsest_w_{0u};
+    uint16_t external_coarsest_h_{0u};
+    uint8_t external_detail_count_{0u};
+    bool has_external_mips_{false};
     bool prepared_{false};
     bool has_cached_output_{false};
   };

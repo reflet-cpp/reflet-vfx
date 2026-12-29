@@ -1,6 +1,7 @@
 #include <reflet_kits/vfx/tone_mapping/auto_exposure.h>
 
 #include <reflet_kits/vfx/vfx_shader_cache.h>
+#include <reflet_shaders.h>
 
 #include <algorithm>
 #include <cmath>
@@ -17,10 +18,11 @@ namespace reflet {
     if (prepared_ && !DeviceResource::isCurrent(device_generation_)) {
       shutdown();
     }
-    auto& vfx_cache = kit::vfx::VfxShaderCache::instance();
-    if (!bgfx::isValid(vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kLuminanceInit>()) ||
-        !bgfx::isValid(vfx_cache.ensureProgram<kit::vfx::VfxProgramId::kExposureAdapt>()) || !vfx_cache.ensureQuad()) {
-      return false;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!lum_init_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::luminance_init) ||
+          !exposure_adapt_pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::exposure_adapt)) {
+        return false;
+      }
     }
 
     config_ = config;
@@ -87,10 +89,17 @@ namespace reflet {
     // 1. Convert RGB -> normalized log2 luminance at capped <= 64x64 resolution.
     kit::vfx::FullscreenPass::setupView(first_view, lum_init_target_.handle(), lum_init_target_.width(),
                                         lum_init_target_.height());
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kSrcTex, source);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kExposureParams, config_.min_log_luminance, 1.0f / range);
-    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kLuminanceInit>(first_view)) {
-      return BGFX_INVALID_HANDLE;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!lum_init_pipeline_.isValid()) {
+        return BGFX_INVALID_HANDLE;
+      }
+      const kit::vfx::shaders::LuminanceInitParams lum_params{
+          .exposure_params = {config_.min_log_luminance, 1.0f / range, 0.0f, 0.0f},
+      };
+      lum_init_pipeline_.encode(first_view)
+          .texture(kit::vfx::shaders::LuminanceInitSampler::s_src_tex, source, kit::vfx::kVfxSamplerFlags)
+          .params(lum_params)
+          .drawFullscreen();
     }
 
     // 2. Downsample log-luminance down to 1x1.
@@ -110,12 +119,19 @@ namespace reflet {
                      : 1.0f;
 
     kit::vfx::FullscreenPass::setupView(adapt_view, exposure_ping_pong_.writeFramebuffer(), 1u, 1u);
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kSrcTex, avg_lum_1x1);
-    kit::vfx::FullscreenPass::setTexture(1u, kit::vfx::VfxUniformId::kPrevExpTex, exposure_ping_pong_.readTexture());
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kExposureAdapt, config_.min_log_luminance, range,
-                                      adapt_factor, config_.key_value);
-    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kExposureAdapt>(adapt_view)) {
-      return BGFX_INVALID_HANDLE;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!exposure_adapt_pipeline_.isValid()) {
+        return BGFX_INVALID_HANDLE;
+      }
+      const kit::vfx::shaders::ExposureAdaptParams adapt_params{
+          .exposure_adapt = {config_.min_log_luminance, range, adapt_factor, config_.key_value},
+      };
+      exposure_adapt_pipeline_.encode(adapt_view)
+          .texture(kit::vfx::shaders::ExposureAdaptSampler::s_lum_tex, avg_lum_1x1, kit::vfx::kVfxSamplerFlags)
+          .texture(kit::vfx::shaders::ExposureAdaptSampler::s_prev_exp_tex, exposure_ping_pong_.readTexture(),
+                   kit::vfx::kVfxSamplerFlags)
+          .params(adapt_params)
+          .drawFullscreen();
     }
 
     exposure_ping_pong_.swap();
@@ -136,6 +152,8 @@ namespace reflet {
 
   void AutoExposure::shutdown() noexcept {
     device_guard_.detach();
+    lum_init_pipeline_.destroy();
+    exposure_adapt_pipeline_.destroy();
     releaseTargets();
     downsampler_.shutdown();
     device_generation_ = 0u;

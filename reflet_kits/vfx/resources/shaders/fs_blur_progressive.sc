@@ -10,24 +10,29 @@ SAMPLER2D(s_sharp, 0);
 SAMPLER2D(s_blur_near, 1);
 SAMPLER2D(s_blur_far, 2);
 
-// xy = rect origin in top-left physical px, zw = rect size in physical px
-uniform vec4 u_prog_rect;
-// x = top-left, y = top-right, z = bottom-right, w = bottom-left radius in physical px
-uniform vec4 u_prog_radii;
-// xy = stop0 (pos [0,1], norm strength [0,1]), zw = stop1 (pos [0,1], norm strength [0,1])
-uniform vec4 u_prog_stops0;
-// xy = stop2 (pos [0,1], norm strength [0,1]), zw = stop3 (pos [0,1], norm strength [0,1])
-uniform vec4 u_prog_stops1;
-// x = mode (0=Vertical, 1=Horizontal, 2=Radial, 3=Uniform),
-// y = edge falloff (> 0),
-// z = framebuffer width in px,
-// w = framebuffer height in px (negative when originBottomLeft == true)
-uniform vec4 u_prog_params;
-// x = vibrancy/saturation boost (1.0 = neutral, ~1.12 = AOSP SystemUI/Pixel glass),
-// y = brightness multiplier (1.0 = neutral),
-// z = dither strength (Interleaved Gradient Noise, 1.0 = +-1/255 anti-banding),
-// w = far_mix / crossfade alpha in [0, 1] (combines AOSP BlurFilter crossfade & partial Kawase depth)
-uniform vec4 u_prog_style;
+uniform BlurProgressiveParams {
+  // xy = rect origin in top-left physical px, zw = rect size in physical px
+  vec4 prog_rect;
+  // x = top-left, y = top-right, z = bottom-right, w = bottom-left radius in physical px
+  vec4 prog_radii;
+  // xy = stop0 (pos [0,1], norm strength [0,1]), zw = stop1 (pos [0,1], norm strength [0,1])
+  vec4 prog_stops0;
+  // xy = stop2 (pos [0,1], norm strength [0,1]), zw = stop3 (pos [0,1], norm strength [0,1])
+  vec4 prog_stops1;
+  // x = mode (0=Vertical, 1=Horizontal, 2=Radial, 3=Uniform),
+  // y = edge falloff (> 0),
+  // z = framebuffer width in px,
+  // w = framebuffer height in px (negative when originBottomLeft == true)
+  vec4 prog_params;
+  // x = vibrancy/saturation boost (1.0 = neutral, ~1.12 = AOSP SystemUI/Pixel glass),
+  // y = brightness multiplier (1.0 = neutral),
+  // z = dither strength (Interleaved Gradient Noise, 1.0 = +-1/255 anti-banding),
+  // w = far_mix / crossfade alpha in [0, 1] (combines AOSP BlurFilter crossfade & partial Kawase depth)
+  vec4 prog_style;
+  // xy = sharp uv_scale, zw = sharp uv_offset (identity = 1, 1, 0, 0).
+  // Applies ONLY to s_sharp; s_blur_near and s_blur_far remain on raw v_uv.
+  vec4 source_uv_remap;
+} u;
 
 float reflet_ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -65,16 +70,16 @@ vec3 reflet_sample_gaussian_disc(vec2 uv, vec2 inv_fb, float radius_px) {
 }
 
 void main() {
-  vec2 fb_size = vec2(max(u_prog_params.z, 1.0), max(abs(u_prog_params.w), 1.0));
+  vec2 fb_size = vec2(max(u.prog_params.z, 1.0), max(abs(u.prog_params.w), 1.0));
   vec2 inv_fb = vec2(1.0, 1.0) / fb_size;
-  vec2 uv_tl = (u_prog_params.w < 0.0) ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
+  vec2 uv_tl = (u.prog_params.w < 0.0) ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
   vec2 px = uv_tl * fb_size;
 
   // Analytical rounded-rectangle SDF in top-left physical pixel coordinates (1px crisp AA).
-  vec2 half_size = max(u_prog_rect.zw * 0.5, vec2(0.5, 0.5));
-  vec2 center = u_prog_rect.xy + half_size;
+  vec2 half_size = max(u.prog_rect.zw * 0.5, vec2(0.5, 0.5));
+  vec2 center = u.prog_rect.xy + half_size;
   vec2 local = px - center;
-  vec2 r2 = (local.x >= 0.0) ? u_prog_radii.yz : u_prog_radii.xw;
+  vec2 r2 = (local.x >= 0.0) ? u.prog_radii.yz : u.prog_radii.xw;
   float r = (local.y >= 0.0) ? r2.y : r2.x;
   r = clamp(r, 0.0, min(half_size.x, half_size.y));
   vec2 q = abs(local) - (half_size - vec2(r, r));
@@ -84,10 +89,10 @@ void main() {
     discard;
   }
 
-  float mode = u_prog_params.x;
+  float mode = u.prog_params.x;
   float s = 1.0;
   if (mode < 2.5) {
-    vec2 uv_local = clamp((px - u_prog_rect.xy) / max(u_prog_rect.zw, vec2(1.0, 1.0)),
+    vec2 uv_local = clamp((px - u.prog_rect.xy) / max(u.prog_rect.zw, vec2(1.0, 1.0)),
                           vec2(0.0, 0.0), vec2(1.0, 1.0));
     float t;
     if (mode < 0.5) {
@@ -97,11 +102,11 @@ void main() {
     } else {
       t = clamp(length(uv_local - vec2(0.5, 0.5)) * 2.0, 0.0, 1.0);
     }
-    vec2 s0 = u_prog_stops0.xy;
-    vec2 s1 = u_prog_stops0.zw;
-    vec2 s2 = u_prog_stops1.xy;
-    vec2 s3 = u_prog_stops1.zw;
-    float k = max(u_prog_params.y, 0.0);
+    vec2 s0 = u.prog_stops0.xy;
+    vec2 s1 = u.prog_stops0.zw;
+    vec2 s2 = u.prog_stops1.xy;
+    vec2 s3 = u.prog_stops1.zw;
+    float k = max(u.prog_params.y, 0.0);
     if (t <= s1.x) {
       s = reflet_eval_prog_segment(t, s0, s1, k);
     } else if (t <= s2.x) {
@@ -111,8 +116,10 @@ void main() {
     }
   }
 
-  float crossfade = clamp(u_prog_style.w, 0.0, 1.0);
-  vec3 c_sharp = texture2D(s_sharp, v_uv).rgb;
+  float crossfade = clamp(u.prog_style.w, 0.0, 1.0);
+  vec2 sharp_uv = v_uv * u.source_uv_remap.xy + u.source_uv_remap.zw;
+  vec2 inv_sharp = inv_fb * u.source_uv_remap.xy;
+  vec3 c_sharp = texture2D(s_sharp, sharp_uv).rgb;
   vec3 c_near = texture2D(s_blur_near, v_uv).rgb;
   vec3 c_far = texture2D(s_blur_far, v_uv).rgb;
 
@@ -136,7 +143,7 @@ void main() {
     out_alpha = aa * smoothstep(0.0, 0.06, blur_t);
     if (blur_t < 0.62) {
       float micro_r = clamp(blur_t / 0.36, 0.0, 1.0) * 1.8;
-      vec3 c_micro = reflet_sample_gaussian_disc(v_uv, inv_fb, micro_r);
+      vec3 c_micro = reflet_sample_gaussian_disc(sharp_uv, inv_sharp, micro_r);
       if (blur_t <= 0.24) {
         col = c_micro;
       } else {
@@ -154,13 +161,13 @@ void main() {
   }
 
   // Subtle AOSP SystemUI/Pixel vibrancy + brightness modulation weighted by optical strength.
-  float sat = mix(1.0, max(u_prog_style.x, 0.0), effect_weight);
-  float bright = mix(1.0, max(u_prog_style.y, 0.0), effect_weight);
+  float sat = mix(1.0, max(u.prog_style.x, 0.0), effect_weight);
+  float bright = mix(1.0, max(u.prog_style.y, 0.0), effect_weight);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3_splat(luma), col, sat) * bright;
 
   // Interleaved Gradient Noise dither to suppress 8-bit banding on dark gradients.
-  float dither_str = u_prog_style.z;
+  float dither_str = u.prog_style.z;
   if (dither_str > 0.001) {
     float n = (reflet_ign(gl_FragCoord.xy) - 0.5) * (dither_str / 255.0);
     col += vec3_splat(n);

@@ -9,7 +9,9 @@ precision mediump float;
 SAMPLER2D(s_prev_tex, 0);
 SAMPLER2D(s_curr_tex, 1);
 
-uniform vec4 u_flow_params; // xy = texel_size (1/w, 1/h), z = max_shift_uv (e.g. 0.04), w = confidence_eps
+uniform MotionFlowParams {
+  vec4 flow_params; // xy = texel_size (1/w, 1/h), z = max_shift_uv (e.g. 0.04), w = confidence_eps
+} u;
 
 float luma(vec3 rgb) {
   return dot(rgb, vec3(0.299, 0.587, 0.114));
@@ -17,15 +19,15 @@ float luma(vec3 rgb) {
 
 void main() {
   vec2 uv = v_uv.xy;
-  vec2 dx = vec2(u_flow_params.x, 0.0);
-  vec2 dy = vec2(0.0, u_flow_params.y);
+  vec2 dx = vec2(u.flow_params.x, 0.0);
+  vec2 dy = vec2(0.0, u.flow_params.y);
 
-  // Block-matching SAD mode when u_flow_params.w < -0.5 (handles larger translations).
-  if (u_flow_params.w < -0.5) {
+  // Block-matching SAD mode when u.flow_params.w < -0.5 (handles larger translations).
+  if (u.flow_params.w < -0.5) {
     float curr_l = luma(texture2D(s_curr_tex, uv).rgb);
     float best_sad = 1e6;
     vec2 best_dir = vec2_splat(0.0);
-    vec2 step_uv = vec2_splat(u_flow_params.z * 0.5);
+    vec2 step_uv = vec2_splat(u.flow_params.z * 0.5);
     for (int j = -1; j <= 1; ++j) {
       for (int i = -1; i <= 1; ++i) {
         vec2 cand = vec2(float(i), float(j));
@@ -55,12 +57,12 @@ void main() {
   float Ix = 0.5 * (avg_xp - avg_xm);
   float Iy = 0.5 * (avg_yp - avg_ym);
 
-  float eps = max(u_flow_params.w, 0.005);
+  float eps = max(u.flow_params.w, 0.005);
   float denom = Ix * Ix + Iy * Iy + eps;
   float vx = -It * Ix / denom;
   float vy = -It * Iy / denom;
 
-  vec2 max_shift_px = max(vec2_splat(u_flow_params.z) / max(u_flow_params.xy, vec2_splat(1e-5)), vec2_splat(1.0));
+  vec2 max_shift_px = max(vec2_splat(u.flow_params.z) / max(u.flow_params.xy, vec2_splat(1e-5)), vec2_splat(1.0));
   vec2 norm_v = clamp(vec2(vx, vy) / max_shift_px, vec2_splat(-1.0), vec2_splat(1.0));
 
   vec2 flow_rg = clamp(norm_v * 0.5 + 0.5, vec2_splat(0.0), vec2_splat(1.0));

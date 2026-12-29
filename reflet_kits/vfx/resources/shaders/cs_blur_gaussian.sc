@@ -3,10 +3,12 @@
 SAMPLER2D(s_src_tex, 0);
 IMAGE2D_WO(s_dst_img, rgba8, 1);
 
-uniform vec4 u_blur_offset;      // xy = source UV stride, z = is_vertical + tier*2.0, w = tap step in dst texels
-uniform vec4 u_compute_dst_size; // xy = dst_w, dst_h, zw = 1.0/dst_w, 1.0/dst_h
-uniform vec4 u_blur_roi;         // xy = roi_origin_px, zw = roi_size_px (z <= 0.5 means full target)
-uniform vec4 u_blur_sigma;       // x = inv_two_sigma_sq
+uniform ComputeBlurGaussianParams {
+  vec4 blur_offset;      // xy = source UV stride, z = is_vertical + tier*2.0, w = tap step in dst texels
+  vec4 compute_dst_size; // xy = dst_w, dst_h, zw = 1.0/dst_w, 1.0/dst_h
+  vec4 blur_roi;         // xy = roi_origin_px, zw = roi_size_px (z <= 0.5 means full target)
+  vec4 blur_sigma;       // x = inv_two_sigma_sq
+} u;
 
 float reflet_fast_exp_neg(float z) {
   float p = 1.0 + z * (0.49997 + z * 0.08427);
@@ -28,13 +30,13 @@ NUM_THREADS(16, 16, 1)
 void main() {
   uint lx = gl_LocalInvocationID.x;
   uint ly = gl_LocalInvocationID.y;
-  ivec2 roi_origin = (u_blur_roi.z > 0.5) ? ivec2(u_blur_roi.xy) : ivec2(0, 0);
-  ivec2 roi_end = (u_blur_roi.z > 0.5) ? min(ivec2(u_compute_dst_size.xy), roi_origin + ivec2(u_blur_roi.zw)) : ivec2(u_compute_dst_size.xy);
+  ivec2 roi_origin = (u.blur_roi.z > 0.5) ? ivec2(u.blur_roi.xy) : ivec2(0, 0);
+  ivec2 roi_end = (u.blur_roi.z > 0.5) ? min(ivec2(u.compute_dst_size.xy), roi_origin + ivec2(u.blur_roi.zw)) : ivec2(u.compute_dst_size.xy);
   ivec2 group_origin = roi_origin + ivec2(gl_WorkGroupID.xy * 16u);
   ivec2 pixel = group_origin + ivec2(int(lx), int(ly));
-  bool vertical = (u_blur_offset.z - floor(u_blur_offset.z * 0.5) * 2.0) > 0.5;
-  float tier = floor(u_blur_offset.z * 0.5 + 0.1);
-  vec2 inv_dst = u_compute_dst_size.zw;
+  bool vertical = (u.blur_offset.z - floor(u.blur_offset.z * 0.5) * 2.0) > 0.5;
+  float tier = floor(u.blur_offset.z * 0.5 + 0.1);
+  vec2 inv_dst = u.compute_dst_size.zw;
 
   if (!vertical) {
     uint row_base = ly * 49u;
@@ -59,7 +61,7 @@ void main() {
     return;
   }
 
-  float step_px = u_blur_offset.w;
+  float step_px = u.blur_offset.w;
   vec4 color;
   if (step_px <= 2.0) {
     uint row_base = (vertical ? lx : ly) * 49u;
@@ -75,7 +77,7 @@ void main() {
       color += (sampleShared(row_base, c - step_px * 3.294118) + sampleShared(row_base, c + step_px * 3.294118)) * 0.0944704;
       color += (sampleShared(row_base, c - step_px * 5.176471) + sampleShared(row_base, c + step_px * 5.176471)) * 0.0103814;
     } else {
-      float inv_2s2 = (u_blur_sigma.x > 0.0001) ? u_blur_sigma.x : 0.055556;
+      float inv_2s2 = (u.blur_sigma.x > 0.0001) ? u.blur_sigma.x : 0.055556;
       float w1 = reflet_fast_exp_neg(1.0 * inv_2s2);
       float w2 = reflet_fast_exp_neg(4.0 * inv_2s2);
       float w3 = reflet_fast_exp_neg(9.0 * inv_2s2);
@@ -95,7 +97,7 @@ void main() {
     }
   } else {
     vec2 uv = (vec2(pixel) + vec2_splat(0.5)) * inv_dst;
-    vec2 stride = u_blur_offset.xy;
+    vec2 stride = u.blur_offset.xy;
     if (tier < 0.5) {
       color = texture2DLod(s_src_tex, uv, 0.0) * 0.227027;
       color += (texture2DLod(s_src_tex, uv - stride * 1.384615, 0.0) + texture2DLod(s_src_tex, uv + stride * 1.384615, 0.0)) * 0.316216;
@@ -106,7 +108,7 @@ void main() {
       color += (texture2DLod(s_src_tex, uv - stride * 3.294118, 0.0) + texture2DLod(s_src_tex, uv + stride * 3.294118, 0.0)) * 0.0944704;
       color += (texture2DLod(s_src_tex, uv - stride * 5.176471, 0.0) + texture2DLod(s_src_tex, uv + stride * 5.176471, 0.0)) * 0.0103814;
     } else {
-      float inv_2s2 = (u_blur_sigma.x > 0.0001) ? u_blur_sigma.x : 0.055556;
+      float inv_2s2 = (u.blur_sigma.x > 0.0001) ? u.blur_sigma.x : 0.055556;
       float w1 = reflet_fast_exp_neg(1.0 * inv_2s2);
       float w2 = reflet_fast_exp_neg(4.0 * inv_2s2);
       float w3 = reflet_fast_exp_neg(9.0 * inv_2s2);

@@ -4,6 +4,7 @@
 #include <reflet_graphics/rendering/base/device_resource.h>
 #include <reflet_graphics/rendering/batching/shape_batcher.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
+#include <reflet_shaders.h>
 
 #include <algorithm>
 #include <array>
@@ -23,26 +24,57 @@ namespace reflet {
              std::isfinite(options.backdrop_uv_offset.x) && std::isfinite(options.backdrop_uv_offset.y);
     }
 
+    [[nodiscard]] bool sameOptions(const MorphOptions& a, const MorphOptions& b) noexcept {
+      return a.smoothness_px == b.smoothness_px && a.refraction_px == b.refraction_px &&
+             a.blur_sigma_px == b.blur_sigma_px && a.rim_strength == b.rim_strength &&
+             a.backdrop_uv_scale.x == b.backdrop_uv_scale.x && a.backdrop_uv_scale.y == b.backdrop_uv_scale.y &&
+             a.backdrop_uv_offset.x == b.backdrop_uv_offset.x && a.backdrop_uv_offset.y == b.backdrop_uv_offset.y;
+    }
+
+    [[nodiscard]] bool sameElements(std::span<const MorphElement> a,
+                                    const std::array<MorphElement, MorphMaterial::kMaxElements>& b,
+                                    std::size_t b_count) noexcept {
+      if (a.size() != b_count) {
+        return false;
+      }
+      for (std::size_t i = 0u; i < a.size(); ++i) {
+        if (a[i].bounds.x != b[i].bounds.x || a[i].bounds.y != b[i].bounds.y ||
+            a[i].bounds.width != b[i].bounds.width || a[i].bounds.height != b[i].bounds.height ||
+            a[i].radius_px != b[i].radius_px || a[i].tint.value != b[i].tint.value) {
+          return false;
+        }
+      }
+      return true;
+    }
+
   }  // namespace
 
   bool MorphMaterial::prepare() noexcept {
-    if (!DeviceResource::canAllocate() || !bgfx::getCaps() || bgfx::getRendererType() == bgfx::RendererType::Noop) {
+    if (!DeviceResource::canAllocate() || !bgfx::getCaps() || kit::vfx::isNoopRenderer()) {
+      prepared_ = false;
+      prepared_gen_ = 0u;
       return false;
     }
+    const uint64_t gen = DeviceResource::currentGeneration();
+    if (prepared_ && prepared_gen_ == gen && pipeline_.isValid()) {
+      return true;
+    }
+    ++prepare_lookup_count_;
     auto& cache = kit::vfx::VfxShaderCache::instance();
-    return bgfx::isValid(cache.ensureProgram<kit::vfx::VfxProgramId::kMorphMaterial>()) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphBackdrop)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphRects)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphRadii)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphTints)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphViewport)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphParams)) &&
-           bgfx::isValid(cache.ensureUniform(kit::vfx::VfxUniformId::kMorphBackdropUv)) && cache.ensureQuad() &&
-           bgfx::isValid(cache.ensureFallbackWhiteTexture());
+    const bool ok = pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::morph_material) &&
+                    bgfx::isValid(cache.ensureFallbackWhiteTexture());
+    prepared_ = ok;
+    prepared_gen_ = ok ? gen : 0u;
+    return ok;
   }
 
   void MorphMaterial::shutdown() noexcept {
-    // Shared resources are owned by VfxShaderCache and released on graphics device shutdown.
+    pipeline_.destroy();
+    prepared_ = false;
+    prepared_gen_ = 0u;
+    has_last_draw_ = false;
+    last_count_ = 0u;
+    last_backdrop_ = BGFX_INVALID_HANDLE;
   }
 
   bool MorphMaterial::draw(Canvas& canvas,
@@ -61,25 +93,11 @@ namespace reflet {
 
     const bgfx::Caps* caps = bgfx::getCaps();
     const bool has_backdrop = bgfx::isValid(backdrop);
-    const bgfx::FrameBufferHandle target = canvas.targetFramebuffer();
-    if (has_backdrop && bgfx::isValid(target)) {
-      // bgfx stores attachments contiguously, followed by invalid handles.
-      const auto count = caps->limits.maxFBAttachments;
-      for (uint8_t i = 0; i < count; ++i) {
-        const auto attachment = bgfx::getTexture(target, i);
-        if (!bgfx::isValid(attachment)) {
-          break;
-        }
-        if (attachment.idx == backdrop.idx) {
-          return false;
-        }
-      }
+    if (has_backdrop && canvas.isTargetAttachment(backdrop)) {
+      return false;
     }
 
-    using UniformData = std::array<std::array<float, 4>, kMaxElements>;
-    UniformData rects{};
-    UniformData radii{};
-    UniformData tints{};
+    kit::vfx::shaders::MorphMaterialParams params{};
     Bounds dirty{};
     for (std::size_t index = 0; index < elements.size(); ++index) {
       const MorphElement& element = elements[index];
@@ -88,9 +106,9 @@ namespace reflet {
       }
       const Bounds bounds = element.bounds;
       const Point center = bounds.center();
-      rects[index] = {center.x, center.y, bounds.width * 0.5f, bounds.height * 0.5f};
-      radii[index][0] = element.clampedRadius();
-      tints[index] = {element.tint.rFloat(), element.tint.gFloat(), element.tint.bFloat(), element.tint.aFloat()};
+      params.morph_rects[index] = {center.x, center.y, bounds.width * 0.5f, bounds.height * 0.5f};
+      params.morph_radii[index] = {element.clampedRadius(), 0.0f, 0.0f, 0.0f};
+      params.morph_tints[index] = gpu::Vec4f::fromColor(element.tint);
       dirty = dirty.unionWith(bounds);
     }
 
@@ -113,29 +131,66 @@ namespace reflet {
       return false;
     }
 
-    canvas.markDynamicContent();
+    const bool unchanged = has_last_draw_ && last_viewport_.width == viewport.width &&
+                           last_viewport_.height == viewport.height && last_backdrop_.idx == backdrop.idx &&
+                           sameOptions(last_options_, options) && sameElements(elements, last_elements_, last_count_);
+    if (!unchanged) {
+      // Only mark the parent Auto subtree dynamic when morph inputs actually change (U08).
+      canvas.markDynamicContent();
+    }
     canvas.flushPendingBatches();
     auto& cache = kit::vfx::VfxShaderCache::instance();
-    const auto count = static_cast<uint16_t>(elements.size());
-    kit::vfx::FullscreenPass::setVec4Array(kit::vfx::VfxUniformId::kMorphRects, rects.data(), count);
-    kit::vfx::FullscreenPass::setVec4Array(kit::vfx::VfxUniformId::kMorphRadii, radii.data(), count);
-    kit::vfx::FullscreenPass::setVec4Array(kit::vfx::VfxUniformId::kMorphTints, tints.data(), count);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kMorphViewport, width,
-                                      caps->originBottomLeft ? -height : height, static_cast<float>(count),
-                                      has_backdrop ? 1.0f : 0.0f);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kMorphParams, options.smoothness_px,
-                                      options.refraction_px, options.blur_sigma_px, options.rim_strength);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kMorphBackdropUv, options.backdrop_uv_scale.x,
-                                      options.backdrop_uv_scale.y, options.backdrop_uv_offset.x,
-                                      options.backdrop_uv_offset.y);
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kMorphBackdrop,
-                                         has_backdrop ? backdrop : cache.ensureFallbackWhiteTexture());
-    bgfx::setScissor(static_cast<uint16_t>(left), static_cast<uint16_t>(top), static_cast<uint16_t>(right - left),
-                     static_cast<uint16_t>(bottom - top));
+    const auto count = static_cast<float>(elements.size());
+    params.morph_viewport = {width, caps->originBottomLeft ? -height : height, count, has_backdrop ? 1.0f : 0.0f};
+    params.morph_params = {options.smoothness_px, options.refraction_px, options.blur_sigma_px, options.rim_strength};
+    params.morph_backdrop_uv = {options.backdrop_uv_scale.x, options.backdrop_uv_scale.y, options.backdrop_uv_offset.x,
+                                options.backdrop_uv_offset.y};
+
+    const auto view = canvas.scissoredView(static_cast<uint16_t>(left), static_cast<uint16_t>(top),
+                                           static_cast<uint16_t>(right - left), static_cast<uint16_t>(bottom - top));
     const auto mask = canvas.activeMaskMode();
-    bgfx::setStencil(makeStencilState(mask, canvas.activeMaskRef()));
-    return kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMorphMaterial>(
-        canvas.uiViewId(), makeDrawState(BlendMode::Premultiplied, mask));
+    const bool can_submit = pipeline_.isValid() && pipeline_.fullscreenQuad().isValid();
+    if (can_submit) {
+      pipeline_.encode(view)
+          .texture(kit::vfx::shaders::MorphMaterialSampler::s_morph_backdrop,
+                   has_backdrop ? backdrop : cache.ensureFallbackWhiteTexture(), kit::vfx::kVfxSamplerFlags)
+          .params(params)
+          .stencil(makeStencilState(mask, canvas.activeMaskRef()))
+          .state(makeDrawState(BlendMode::Premultiplied, mask))
+          .drawFullscreen();
+      ++draw_submit_count_;
+      last_count_ = elements.size();
+      for (std::size_t i = 0u; i < elements.size(); ++i) {
+        last_elements_[i] = elements[i];
+      }
+      last_options_ = options;
+      last_viewport_ = viewport;
+      last_backdrop_ = backdrop;
+      has_last_draw_ = true;
+    }
+    return can_submit;
+  }
+
+  bool MorphMaterial::drawBatch(Canvas& canvas,
+                                std::span<const MorphElement> elements,
+                                MorphViewport viewport,
+                                MorphOptions options,
+                                bgfx::TextureHandle backdrop) noexcept {
+    if (elements.empty()) {
+      return false;
+    }
+    if (options.smoothness_px > 0.0f) {
+      // Smooth-min SDF silhouette union cannot be split across draws without changing the shape.
+      return draw(canvas, elements, viewport, options, backdrop);
+    }
+    bool all_ok = true;
+    for (std::size_t offset = 0u; offset < elements.size(); offset += kMaxElements) {
+      const std::size_t chunk_n = std::min<std::size_t>(kMaxElements, elements.size() - offset);
+      if (!draw(canvas, elements.subspan(offset, chunk_n), viewport, options, backdrop)) {
+        all_ok = false;
+      }
+    }
+    return all_ok;
   }
 
   bool MorphMaterial::drawWidget(Canvas& canvas,
@@ -164,7 +219,13 @@ namespace reflet {
     options.backdrop_uv_offset = canvas.backdropUvOffset();
     const MorphElement elem{phys, std::max(0.0f, corner_radius) * scale, adjusted_tint};
     const MorphViewport vp{canvas.width(), canvas.height()};
-    return draw(canvas, std::span<const MorphElement>(&elem, 1u), vp, options, canvas.backdropTexture());
+    // Bound the outer ring in fs_morph_material, refraction, UV clamping and bilinear taps.
+    const float pad = std::abs(options.refraction_px) + 1.93f * std::abs(options.blur_sigma_px) +
+                      0.001f * std::max(vp.width, vp.height) + 2.0f;
+    const bool identity = options.backdrop_uv_scale.x == 1 && options.backdrop_uv_scale.y == 1 &&
+                          options.backdrop_uv_offset.x == 0 && options.backdrop_uv_offset.y == 0;
+    const auto backdrop = canvas.backdropTexture(identity ? phys.expanded(pad, pad) : Bounds{});
+    return draw(canvas, std::span<const MorphElement>(&elem, 1u), vp, options, backdrop);
   }
 
 }  // namespace reflet

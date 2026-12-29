@@ -1,6 +1,7 @@
 #include <reflet_kits/vfx/materials/glass_material.h>
 
 #include <reflet_kits/vfx/vfx_shader_cache.h>
+#include <reflet_shaders.h>
 
 #include <utility>
 
@@ -14,6 +15,7 @@ namespace reflet {
     if (this != &other) {
       shutdown();
       other.device_guard_.detach();
+      other.pipeline_.destroy();
       target_ = std::move(other.target_);
       cache_lease_ = std::move(other.cache_lease_);
       device_generation_ = std::exchange(other.device_generation_, 0u);
@@ -23,6 +25,9 @@ namespace reflet {
       height_ = std::exchange(other.height_, 0);
       prepared_ = std::exchange(other.prepared_, false);
       if (prepared_) {
+        if (!kit::vfx::isNoopRenderer()) {
+          static_cast<void>(pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::material_glass));
+        }
         device_guard_.attach<&GlassMaterial::shutdown>(this);
       }
     }
@@ -44,8 +49,8 @@ namespace reflet {
     if (prepared_ && !DeviceResource::isCurrent(device_generation_)) {
       shutdown();
     }
-    if (!bgfx::isValid(kit::vfx::VfxShaderCache::instance().ensureProgram<kit::vfx::VfxProgramId::kMaterialGlass>()) ||
-        !kit::vfx::VfxShaderCache::instance().ensureQuad()) {
+    if (!kit::vfx::isNoopRenderer() &&
+        !pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::material_glass)) {
       return false;
     }
 
@@ -97,29 +102,32 @@ namespace reflet {
     const bgfx::FrameBufferHandle dst_fb = bgfx::isValid(target_fb) ? target_fb : target_.handle();
     kit::vfx::FullscreenPass::setupView(view, dst_fb, width_, height_, BGFX_CLEAR_NONE);
 
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kBackdropTex, backdrop_tex);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kGlassParams, static_cast<float>(options_.style),
-                                      options_.refraction, options_.grain, options_.dispersion);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kGlassTint, options_.tint.rFloat(),
-                                      options_.tint.gFloat(), options_.tint.bFloat(), options_.tint.aFloat());
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kGlassRect, panel_bounds.x + panel_bounds.width * 0.5f,
-                                      panel_bounds.y + panel_bounds.height * 0.5f, panel_bounds.width * 0.5f,
-                                      panel_bounds.height * 0.5f);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kGlassRadii, options_.radii.top_left,
-                                      options_.radii.top_right, options_.radii.bottom_right,
-                                      options_.radii.bottom_left);
-    const float fw = static_cast<float>(width_);
-    const float fh = static_cast<float>(height_);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kScreenSize, fw, caps->originBottomLeft ? -fh : fh,
-                                      1.0f / fw, 1.0f / fh);
-
-    bgfx::setScissor(sx, sy, sw, sh);
-    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kMaterialGlass>(
-            view,
-            BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
-                BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
-                                               BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA))) {
-      return BGFX_INVALID_HANDLE;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!pipeline_.isValid()) {
+        return BGFX_INVALID_HANDLE;
+      }
+      const float fw = static_cast<float>(width_);
+      const float fh = static_cast<float>(height_);
+      const kit::vfx::shaders::MaterialGlassParams params{
+          .glass_params = {static_cast<float>(options_.style), options_.refraction, options_.grain,
+                           options_.dispersion},
+          .glass_tint = gpu::Vec4f::fromColor(options_.tint),
+          .glass_rect = {panel_bounds.x + panel_bounds.width * 0.5f, panel_bounds.y + panel_bounds.height * 0.5f,
+                         panel_bounds.width * 0.5f, panel_bounds.height * 0.5f},
+          .glass_radii = {options_.radii.top_left, options_.radii.top_right, options_.radii.bottom_right,
+                          options_.radii.bottom_left},
+          .screen_size = {fw, caps->originBottomLeft ? -fh : fh, 1.0f / fw, 1.0f / fh},
+      };
+      constexpr uint64_t kGlassState =
+          BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
+          BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA,
+                                         BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+      pipeline_.encode(view)
+          .texture(kit::vfx::shaders::MaterialGlassSampler::s_backdrop_tex, backdrop_tex, kit::vfx::kVfxSamplerFlags)
+          .params(params)
+          .scissor(sx, sy, sw, sh)
+          .state(kGlassState)
+          .drawFullscreen();
     }
 
     return bgfx::isValid(target_fb) ? bgfx::getTexture(target_fb) : target_.texture();
@@ -134,6 +142,7 @@ namespace reflet {
 
   void GlassMaterial::shutdown() noexcept {
     device_guard_.detach();
+    pipeline_.destroy();
     releaseTargets();
     device_generation_ = 0u;
     cache_lease_.release();

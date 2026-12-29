@@ -2,6 +2,7 @@
 
 #include <reflet_graphics/vector/shapes.h>
 #include <reflet_kits/vfx/vfx_shader_cache.h>
+#include <reflet_shaders.h>
 
 #include <utility>
 
@@ -15,6 +16,7 @@ namespace reflet {
     if (this != &other) {
       shutdown();
       other.device_guard_.detach();
+      other.pipeline_.destroy();
       target_ = std::move(other.target_);
       cache_lease_ = std::move(other.cache_lease_);
       device_generation_ = std::exchange(other.device_generation_, 0u);
@@ -24,6 +26,9 @@ namespace reflet {
       height_ = std::exchange(other.height_, 0);
       prepared_ = std::exchange(other.prepared_, false);
       if (prepared_) {
+        if (!kit::vfx::isNoopRenderer()) {
+          static_cast<void>(pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::cas_sharpen));
+        }
         device_guard_.attach<&CasSharpen::shutdown>(this);
       }
     }
@@ -41,8 +46,8 @@ namespace reflet {
     if (prepared_ && !DeviceResource::isCurrent(device_generation_)) {
       shutdown();
     }
-    if (!bgfx::isValid(kit::vfx::VfxShaderCache::instance().ensureProgram<kit::vfx::VfxProgramId::kCasSharpen>()) ||
-        !kit::vfx::VfxShaderCache::instance().ensureQuad()) {
+    if (!kit::vfx::isNoopRenderer() &&
+        !pipeline_.ensure(::reflet::shaders::vs::post_quad, kit::vfx::shaders::fs::cas_sharpen)) {
       return false;
     }
 
@@ -88,11 +93,17 @@ namespace reflet {
       return bgfx::isValid(target_fb) ? bgfx::getTexture(target_fb) : target_.texture();
     }
 
-    kit::vfx::FullscreenPass::setTexture(0u, kit::vfx::VfxUniformId::kSrcTex, source);
-    kit::vfx::FullscreenPass::setVec4(kit::vfx::VfxUniformId::kCasParams, 1.0f / static_cast<float>(width_),
-                                      1.0f / static_cast<float>(height_), sharpness_, 0.0f);
-    if (!kit::vfx::FullscreenPass::submit<kit::vfx::VfxProgramId::kCasSharpen>(view)) {
-      return BGFX_INVALID_HANDLE;
+    if (!kit::vfx::isNoopRenderer()) {
+      if (!pipeline_.isValid()) {
+        return BGFX_INVALID_HANDLE;
+      }
+      const kit::vfx::shaders::CasSharpenParams params{
+          .cas_params = {1.0f / static_cast<float>(width_), 1.0f / static_cast<float>(height_), sharpness_, 0.0f},
+      };
+      pipeline_.encode(view)
+          .texture(kit::vfx::shaders::CasSharpenSampler::s_src_tex, source, kit::vfx::kVfxSamplerFlags)
+          .params(params)
+          .drawFullscreen();
     }
 
     return bgfx::isValid(target_fb) ? bgfx::getTexture(target_fb) : target_.texture();
@@ -107,6 +118,7 @@ namespace reflet {
 
   void CasSharpen::shutdown() noexcept {
     device_guard_.detach();
+    pipeline_.destroy();
     releaseTargets();
     device_generation_ = 0u;
     cache_lease_.release();

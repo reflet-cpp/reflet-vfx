@@ -6,13 +6,15 @@ $input v_uv
 precision mediump float;
 #endif
 
-uniform vec4 u_blur_offset; // xy = sample stride in source UV, z = quality tier (0=Fast, 1=Balanced, 2=Quality)
+uniform BlurBoxParams {
+  vec4 blur_offset; // xy = sample stride in source UV, z = quality tier (0=Fast, 1=Balanced, 2=Quality)
+} u;
 SAMPLER2D(s_src_tex, 0);
 
 void main() {
   vec2 uv = v_uv.xy;
-  vec2 stride = u_blur_offset.xy;
-  float tier = u_blur_offset.z;
+  vec2 stride = u.blur_offset.xy;
+  float tier = u.blur_offset.z;
 
   // Gap-free hardware-bilinear box filter: each ±(i + 0.5) tap averages 2 adjacent texels.
   rhalf4 color = rhalf4(texture2D(s_src_tex, uv));

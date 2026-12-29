@@ -8,10 +8,12 @@ precision mediump float;
 
 SAMPLER2D(s_src_tex, 0);
 
-uniform vec4 u_cas_params; // xy = texel_size (1/w, 1/h), z = sharpness [0..1], w = 0
+uniform CasSharpenParams {
+  vec4 cas_params; // xy = texel_size (1/w, 1/h), z = sharpness [0..1], w = 0
+} u;
 
 void main() {
-  vec2 texel = u_cas_params.xy;
+  vec2 texel = u.cas_params.xy;
   vec4 e_rgba = texture2D(s_src_tex, v_uv.xy);
   vec3 e = e_rgba.rgb;
 
@@ -35,7 +37,7 @@ void main() {
   vec3 ampRGB = clamp(min(mnRGB, vec3_splat(2.0) - mxRGB) / max(mxRGB, vec3_splat(1e-4)), 0.0, 1.0);
   ampRGB = sqrt(ampRGB);
 
-  float peak = -1.0 / mix(8.0, 5.0, clamp(u_cas_params.z, 0.0, 1.0));
+  float peak = -1.0 / mix(8.0, 5.0, clamp(u.cas_params.z, 0.0, 1.0));
   vec3 wRGB = ampRGB * peak;
 
   vec3 outRGB = clamp((b + d + f + h) * wRGB + e, vec3_splat(0.0), vec3_splat(1e6)) /

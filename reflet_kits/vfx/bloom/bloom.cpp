@@ -27,6 +27,15 @@ namespace reflet {
       width_ = std::exchange(other.width_, 0);
       height_ = std::exchange(other.height_, 0);
       mip_levels_ = std::exchange(other.mip_levels_, 0);
+      last_views_consumed_ = std::exchange(other.last_views_consumed_, 0u);
+      external_detail_levels_ = other.external_detail_levels_;
+      other.external_detail_levels_.fill(bgfx::TextureHandle{bgfx::kInvalidHandle});
+      external_coarsest_ = std::exchange(other.external_coarsest_, bgfx::TextureHandle{bgfx::kInvalidHandle});
+      external_source_hint_ = std::exchange(other.external_source_hint_, bgfx::TextureHandle{bgfx::kInvalidHandle});
+      external_coarsest_w_ = std::exchange(other.external_coarsest_w_, 0u);
+      external_coarsest_h_ = std::exchange(other.external_coarsest_h_, 0u);
+      external_detail_count_ = std::exchange(other.external_detail_count_, 0u);
+      has_external_mips_ = std::exchange(other.has_external_mips_, false);
       prepared_ = std::exchange(other.prepared_, false);
       has_cached_output_ = std::exchange(other.has_cached_output_, false);
       if (prepared_) {
@@ -50,6 +59,7 @@ namespace reflet {
       shutdown();
     }
 
+    const bool params_changed = (threshold_ != threshold || intensity_ != intensity);
     threshold_ = threshold;
     intensity_ = intensity;
 
@@ -62,6 +72,11 @@ namespace reflet {
       downsampler_.setKarisThreshold(threshold_);
       upsampler_.setBlendMode(UpsampleBlend::Additive);
       upsampler_.setBlendWeight(intensity_);
+      if (params_changed) {
+        has_cached_output_ = false;
+        pacer_.invalidate();
+        markDirty();
+      }
       return true;
     }
 
@@ -88,20 +103,95 @@ namespace reflet {
     prepared_ = true;
     has_cached_output_ = false;
     last_source_ = BGFX_INVALID_HANDLE;
+    last_views_consumed_ = 0u;
     pacer_.reset();
+    markDirty();
     return true;
   }
 
+  bool Bloom::setExternalMipChain(const bgfx::TextureHandle* level_textures,
+                                  uint8_t level_count,
+                                  bgfx::TextureHandle coarsest,
+                                  uint16_t coarsest_w,
+                                  uint16_t coarsest_h,
+                                  bgfx::TextureHandle source_hint) noexcept {
+    if (!bgfx::isValid(coarsest) || coarsest_w == 0u || coarsest_h == 0u) {
+      return false;
+    }
+    const uint8_t clamped = level_textures ? std::min<uint8_t>(level_count, kMaxMipLevels) : 0u;
+    external_detail_levels_.fill(BGFX_INVALID_HANDLE);
+    for (uint8_t i = 0u; i < clamped; ++i) {
+      external_detail_levels_[i] = level_textures[i];
+    }
+    external_detail_count_ = clamped;
+    external_coarsest_ = coarsest;
+    external_coarsest_w_ = coarsest_w;
+    external_coarsest_h_ = coarsest_h;
+    external_source_hint_ = source_hint;
+    has_external_mips_ = true;
+    has_cached_output_ = false;
+    pacer_.invalidate();
+    markDirty();
+    return true;
+  }
+
+  void Bloom::clearExternalMipChain() noexcept {
+    if (!has_external_mips_) {
+      return;
+    }
+    external_detail_levels_.fill(BGFX_INVALID_HANDLE);
+    external_detail_count_ = 0u;
+    external_coarsest_ = BGFX_INVALID_HANDLE;
+    external_source_hint_ = BGFX_INVALID_HANDLE;
+    external_coarsest_w_ = 0u;
+    external_coarsest_h_ = 0u;
+    has_external_mips_ = false;
+    has_cached_output_ = false;
+    pacer_.invalidate();
+    markDirty();
+  }
+
   bgfx::TextureHandle Bloom::process(bgfx::ViewId first_view, bgfx::TextureHandle source, const Bounds* roi) noexcept {
+    last_views_consumed_ = 0u;
     const bgfx::Caps* caps = bgfx::getCaps();
-    if (!isPrepared() || !DeviceResource::canAllocate() || !bgfx::isValid(source) || !caps ||
-        static_cast<uint32_t>(first_view) + viewCount() > caps->limits.maxViews) [[unlikely]] {
+    if (!isPrepared() || !DeviceResource::canAllocate() || !bgfx::isValid(source) || !caps) [[unlikely]] {
       return BGFX_INVALID_HANDLE;
     }
 
-    if (pacer_.updateIntervalFrames() > 1u && has_cached_output_ && source.idx == last_source_.idx &&
-        !pacer_.step().should_update) {
-      return outputTexture();
+    const bool use_external = has_external_mips_ && bgfx::isValid(external_coarsest_) &&
+                              (!bgfx::isValid(external_source_hint_) || external_source_hint_.idx == source.idx);
+    const uint8_t needed_views =
+        use_external ? upsampler_.levels() : static_cast<uint8_t>(downsampler_.levels() + upsampler_.levels());
+    if (static_cast<uint32_t>(first_view) + needed_views > caps->limits.maxViews) [[unlikely]] {
+      return BGFX_INVALID_HANDLE;
+    }
+
+    if (pacer_.updateIntervalFrames() > 1u) {
+      if (has_cached_output_ && source.idx == last_source_.idx) {
+        if (!pacer_.step().should_update) {
+          return outputTexture();
+        }
+      } else {
+        pacer_.reset();
+        static_cast<void>(pacer_.step());
+      }
+    }
+
+    if (use_external) {
+      std::array<bgfx::TextureHandle, kMaxMipLevels> details = external_detail_levels_;
+      uint8_t detail_n = external_detail_count_;
+      if (detail_n == 0u) {
+        details[0] = source;
+        detail_n = 1u;
+      }
+      const bgfx::TextureHandle out = upsampler_.processPyramid(first_view, external_coarsest_, external_coarsest_w_,
+                                                                external_coarsest_h_, details.data(), detail_n, roi);
+      if (bgfx::isValid(out)) {
+        last_source_ = source;
+        last_views_consumed_ = upsampler_.levels();
+        has_cached_output_ = true;
+      }
+      return out;
     }
 
     const bgfx::TextureHandle coarsest = downsampler_.process(first_view, source);
@@ -120,17 +210,20 @@ namespace reflet {
                                                               downsampler_.height(), detail_levels.data(), levels, roi);
     if (bgfx::isValid(out)) {
       last_source_ = source;
+      last_views_consumed_ = needed_views;
       has_cached_output_ = true;
     }
     return out;
   }
 
   void Bloom::releaseTargets() noexcept {
+    clearExternalMipChain();
     downsampler_.releaseTargets();
     upsampler_.releaseTargets();
     width_ = 0;
     height_ = 0;
     mip_levels_ = 0;
+    last_views_consumed_ = 0u;
     prepared_ = false;
     has_cached_output_ = false;
     last_source_ = BGFX_INVALID_HANDLE;

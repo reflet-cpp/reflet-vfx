@@ -44,6 +44,7 @@ reflet_add_kit(RefletKitVfx
     reflet_kits/vfx/vfx_kit.cpp
     reflet_kits/vfx/bloom/bloom.cpp
     reflet_kits/vfx/blur/blur.cpp
+    reflet_kits/vfx/blur/progressive_blur.cpp
     reflet_kits/vfx/sharpen/cas_sharpen.cpp
     reflet_kits/vfx/tone_mapping/auto_exposure.cpp
     reflet_kits/vfx/tone_mapping/tone_mapper.cpp
@@ -56,6 +57,8 @@ reflet_add_kit(RefletKitVfx
     reflet_kits/vfx/vfx_shader_cache.h
     reflet_kits/vfx/bloom/bloom.h
     reflet_kits/vfx/blur/blur.h
+    reflet_kits/vfx/blur/blur_plan.h
+    reflet_kits/vfx/blur/progressive_blur.h
     reflet_kits/vfx/sharpen/cas_sharpen.h
     reflet_kits/vfx/tone_mapping/auto_exposure.h
     reflet_kits/vfx/tone_mapping/tone_mapper.h
@@ -66,7 +69,8 @@ reflet_add_kit(RefletKitVfx
   DEPENDS
     Reflet::Graphics
   SHADER_HEADER vfx_kit_shaders.h
-  SHADER_NAMESPACE reflet::kit::vfx_shaders
+  SHADER_NAMESPACE reflet::kit::vfx::shaders
+  SHADER_LEGACY_NAMESPACE reflet::kit::vfx_shaders
   SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/reflet_kits/vfx/resources/shaders"
 )
 

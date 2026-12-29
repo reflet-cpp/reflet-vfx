@@ -8,19 +8,21 @@ precision mediump float;
 
 // Apache License 2.0 — Exact port of AOSP RenderEngine KawaseBlurDualFilter.cpp
 // 8-tap regular heptagon upsample kernel with continuous cross-fade alpha.
-uniform vec4 u_blur_offset; // xy = inv_dst_texel_size, z = in_blurOffset (dst px), w = in_crossFade
+uniform KawaseUpParams {
+  vec4 blur_offset; // xy = inv_dst_texel_size, z = in_blurOffset (dst px), w = in_crossFade
+} u;
 SAMPLER2D(s_src_tex, 0);
 
 void main() {
-  float offset = u_blur_offset.z;
-  float cross_fade = u_blur_offset.w;
+  float offset = u.blur_offset.z;
+  float cross_fade = u.blur_offset.w;
   if (cross_fade <= 0.0) {
     cross_fade = 1.0;
   }
 
   vec4 c = texture2D(s_src_tex, v_uv.xy);
   if (offset > 0.0001) {
-    vec2 step_scale = u_blur_offset.xy * offset;
+    vec2 step_scale = u.blur_offset.xy * offset;
     c += texture2D(s_src_tex, v_uv.xy + vec2( 1.0,          0.0         ) * step_scale);
     c += texture2D(s_src_tex, v_uv.xy + vec2( 0.623489802,  0.781831482 ) * step_scale);
     c += texture2D(s_src_tex, v_uv.xy + vec2(-0.222520934,  0.974927912 ) * step_scale);
